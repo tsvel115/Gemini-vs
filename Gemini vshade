@@ -1081,9 +1081,12 @@ local function outfitSig(char)
     return table.concat(parts, "|")
 end
 
-local function wipeOutfit(char)
-    for _, c in ipairs(char:GetChildren()) do
-        if isOutfitPiece(c) then c:Destroy() end
+local function wipeOutfit(char, hum)
+    if hum then
+        pcall(function() hum:RemoveAccessories() end)
+    end
+    for _, c in ipairs(char:GetDescendants()) do
+        if isOutfitPiece(c) then pcall(function() c:Destroy() end) end
     end
 end
 
@@ -1166,7 +1169,8 @@ local function applyDirect(target, kind, value)
     end
     st.desc = desc
 
-    wipeOutfit(char)
+    wipeOutfit(char, hum)
+    task.wait(0.05)
     local oka, how = applyDescViaApi(hum, desc)
     if not oka then
         restoreSnapshot(char, hum, st)
@@ -1330,7 +1334,7 @@ local function linkSwap(target, sw)
         end
     end
 
-    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal dan partikel)
+    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal, Layered Clothing/WrapLayer, dan partikel)
     sw.parts, sw.decals, sw.emitters = {}, {}, {}
     local function hide(d)
         pcall(function()
@@ -1342,11 +1346,16 @@ local function linkSwap(target, sw)
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
                 table.insert(sw.decals, d)
+            elseif d:IsA("WrapLayer") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
+                d.Enabled = false
+                table.insert(sw.emitters, d)
             elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
                 or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Highlight")
                 or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
                 d.Enabled = false
+                if d:IsA("ParticleEmitter") then pcall(function() d:Clear() end) end
                 table.insert(sw.emitters, d)
             end
         end)

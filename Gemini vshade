@@ -1291,10 +1291,7 @@ local function unhideReal(sw)
     for inst, old in pairs(sw.hidden or {}) do
         pcall(function()
             if inst.Parent then
-                if inst:IsA("BasePart") then
-                    inst.Transparency = old.t
-                    inst.LocalTransparencyModifier = old.ltm
-                elseif inst:IsA("Decal") or inst:IsA("Texture") then
+                if inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture") then
                     inst.Transparency = old
                 else
                     inst.Enabled = old
@@ -1333,23 +1330,21 @@ local function linkSwap(target, sw)
         end
     end
 
-    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal dan LocalTransparencyModifier)
+    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal dan partikel)
     sw.parts, sw.decals, sw.emitters = {}, {}, {}
     local function hide(d)
         pcall(function()
             if d:IsA("BasePart") then
-                if sw.hidden[d] == nil then
-                    sw.hidden[d] = {t = d.Transparency, ltm = d.LocalTransparencyModifier}
-                end
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
-                d.LocalTransparencyModifier = 1
                 table.insert(sw.parts, d)
             elseif d:IsA("Decal") or d:IsA("Texture") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
                 table.insert(sw.decals, d)
             elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
-                or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Highlight") then
+                or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Highlight")
+                or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
                 d.Enabled = false
                 table.insert(sw.emitters, d)
@@ -1372,10 +1367,7 @@ end
 
 local function enforceHidden(sw)
     for _, p in ipairs(sw.parts or {}) do
-        if p.Parent then
-            if p.Transparency ~= 1 then p.Transparency = 1 end
-            if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end
-        end
+        if p.Parent and p.Transparency ~= 1 then p.Transparency = 1 end
     end
     for _, d in ipairs(sw.decals or {}) do
         if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end

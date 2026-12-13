@@ -1089,17 +1089,17 @@ end
 
 -- Terapkan HumanoidDescription lewat API Roblox (coba ClientServer dulu, lalu ApplyDescription biasa)
 local function applyDescViaApi(hum, desc)
-    if hum.ApplyDescriptionClientServer then
-        local ok1, e1 = pcall(function() hum:ApplyDescriptionClientServer(desc) end)
-        if ok1 then return true, "ApplyDescriptionClientServer" end
-        local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
-        if ok2 then return true, "ApplyDescription" end
-        return false, "ClientServer: " .. short(e1) .. " | ApplyDescription: " .. short(e2)
-    else
-        local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
-        if ok2 then return true, "ApplyDescription" end
-        return false, "ApplyDescription: " .. short(e2)
-    end
+    local ok1, e1 = pcall(function()
+        if hum.ApplyDescriptionClientServer then
+            hum:ApplyDescriptionClientServer(desc)
+        else
+            error("ApplyDescriptionClientServer tidak tersedia")
+        end
+    end)
+    if ok1 then return true, "ApplyDescriptionClientServer" end
+    local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
+    if ok2 then return true, "ApplyDescription" end
+    return false, "ClientServer: " .. short(e1) .. " | ApplyDescription: " .. short(e2)
 end
 
 local function applyBodyColors(char, desc)
@@ -1174,7 +1174,6 @@ local function applyDirect(target, kind, value)
         return false, how
     end
 
-    -- Tunggu sebentar jika aset pakaian/aksesori sedang dimuat
     local expectsOutfit = (desc.Shirt and desc.Shirt ~= 0)
         or (desc.Pants and desc.Pants ~= 0)
         or (desc.GraphicTShirt and desc.GraphicTShirt ~= 0)
@@ -1244,7 +1243,7 @@ local function modelFromUserId(userId, rigType, log)
     return nil
 end
 
--- Siapkan model supaya hanya jadi "kulit": tanpa script/tabrakan, Humanoid tetap ada agar pakaian & warna kulit tetap tampil
+-- Siapkan model supaya hanya jadi "kulit": tanpa script/tabrakan/fisika, Humanoid tetap ada agar pakaian & warna kulit tetap tampil
 local function prepareClone(model)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("LuaSourceContainer") or d:IsA("ForceField") or d:IsA("Sound") or d:IsA("BillboardGui") then
@@ -1266,8 +1265,14 @@ local function prepareClone(model)
             hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
             hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
             hum.PlatformStand = true
+            for _, st in ipairs(Enum.HumanoidStateType:GetEnumItems()) do
+                if st ~= Enum.HumanoidStateType.None then
+                    pcall(function() hum:SetStateEnabled(st, false) end)
+                end
+            end
         end)
     end
+    local cloneParts = {}
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") then
             d.Anchored = (d == hrp)
@@ -1275,10 +1280,11 @@ local function prepareClone(model)
             d.CanTouch = false
             d.CanQuery = false
             d.Massless = true
+            table.insert(cloneParts, d)
         end
     end
     model.Name = "VSClone"
-    return {model = model, hrp = hrp, rootH = hip + hrp.Size.Y / 2, rig = rig}
+    return {model = model, hrp = hrp, parts = cloneParts, rootH = hip + hrp.Size.Y / 2, rig = rig}
 end
 
 local function unhideReal(sw)
@@ -1327,10 +1333,9 @@ local function linkSwap(target, sw)
         end
     end
 
-    -- sembunyikan karakter asli (termasuk wajah/Decal dan LocalTransparencyModifier) di layarmu
+    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal dan LocalTransparencyModifier)
     sw.parts, sw.decals, sw.emitters = {}, {}, {}
     local function hide(d)
-        if d == rhrp then return end
         pcall(function()
             if d:IsA("BasePart") then
                 if sw.hidden[d] == nil then
@@ -1365,7 +1370,39 @@ local function stopSwap(target)
     return true
 end
 
--- Jalankan setelah animasi/kamera Roblox selesai per frame agar posisi clone tidak telat 1 frame (tumpang tindih)
+local function enforceHidden(sw)
+    for _, p in ipairs(sw.parts or {}) do
+        if p.Parent then
+            if p.Transparency ~= 1 then p.Transparency = 1 end
+            if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end
+        end
+    end
+    for _, d in ipairs(sw.decals or {}) do
+        if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
+    end
+    for _, e in ipairs(sw.emitters or {}) do
+        if e.Parent and e.Enabled then e.Enabled = false end
+    end
+end
+
+-- Paksa CanCollide = false setiap physics step agar Humanoid clone tidak bertabrakan / bikin karakter ngeglitch
+RS.Stepped:Connect(function()
+    if not alive then return end
+    for _, sw in pairs(swaps) do
+        if sw.clone and sw.clone.model and sw.clone.model.Parent then
+            for _, cp in ipairs(sw.clone.parts or {}) do
+                if cp.Parent then
+                    if cp.CanCollide then cp.CanCollide = false end
+                    if cp.CanTouch then cp.CanTouch = false end
+                    if cp.CanQuery then cp.CanQuery = false end
+                end
+            end
+        end
+        enforceHidden(sw)
+    end
+end)
+
+-- Jalankan setelah animasi/kamera Roblox selesai per frame agar posisi clone sinkron tanpa lag 1 frame
 pcall(function() RS:UnbindFromRenderStep("VS_AvatarClone") end)
 RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
     if not alive then return end
@@ -1377,19 +1414,7 @@ RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
                 local rm, cm = pr[1], pr[2]
                 if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
             end
-            -- Tahan karakter asli tetap tersembunyi walau game atau Roblox mengembalikan transparansinya
-            for _, p in ipairs(sw.parts or {}) do
-                if p.Parent then
-                    if p.Transparency ~= 1 then p.Transparency = 1 end
-                    if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end
-                end
-            end
-            for _, d in ipairs(sw.decals or {}) do
-                if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
-            end
-            for _, e in ipairs(sw.emitters or {}) do
-                if e.Parent and e.Enabled then e.Enabled = false end
-            end
+            enforceHidden(sw)
         end
     end
 end)

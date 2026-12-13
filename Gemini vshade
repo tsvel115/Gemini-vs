@@ -2262,7 +2262,7 @@ new("UIPadding", {
 
 
 -- ===== Tab Katalog (Avatar Changer Client + 3D Preview + UserId) =====
-(function()
+task.spawn(function()
     local kpage = pages["Katalog"]
     mkHeader(kpage, "Katalog Avatar & Aksesori (Client-Side)")
     mkNote(kpage, "Buka jendela Katalog 3D untuk memilih avatar Boys/Girls, menambahkan orang lewat UserId atau Username, serta memasang aksesori (hanya terlihat di layarmu).")
@@ -2277,10 +2277,10 @@ new("UIPadding", {
             setStatus("Avatar Katalog direset")
         end
     end, "danger")
-end)()
+end)
 
--- Modul Katalog Avatar (dibungkus fungsi terpisah agar tidak menambah beban local VisualShader)
-(function()
+-- Modul Katalog Avatar (terpisah agar tidak menambah beban local VisualShader)
+task.spawn(function()
 -- Avatar Catalog (Client-Side Executor Edition)
 -- Diubah dari AvatarChangerClient.luau + Script.luau agar berjalan mandiri di client tanpa ServerScriptService/Icon.rbxm
 local Players = game:GetService("Players")
@@ -3393,7 +3393,7 @@ env.__AvatarCatalogCleanup = function()
 	pcall(function() gui:Destroy() end)
 end
 
-end)()
+end)
 
 showTab("Visual")
 

@@ -1247,18 +1247,6 @@ local function modelFromUserId(userId, rigType, log)
     return nil
 end
 
--- Animasi bawaan R6 & R15 untuk fallback lintas-rig (diadaptasi dari AvaSave ClientWearer)
-local CW_ANIM_R6 = {
-    Idle = "rbxassetid://180435571", Walk = "rbxassetid://180426354", Run = "rbxassetid://180426354",
-    Jump = "rbxassetid://125750702", Fall = "rbxassetid://180436148", Climb = "rbxassetid://180436334",
-    Swim = "rbxassetid://180426354", SwimIdle = "rbxassetid://180435571", Sit = "rbxassetid://178130996",
-}
-local CW_ANIM_R15 = {
-    Idle = "rbxassetid://507766388", Walk = "rbxassetid://913403211", Run = "rbxassetid://913384386",
-    Jump = "rbxassetid://507765000", Fall = "rbxassetid://507767968", Climb = "rbxassetid://507765644",
-    Swim = "rbxassetid://913389285", SwimIdle = "rbxassetid://507785072", Sit = "rbxassetid://507768133",
-}
-
 -- Siapkan model ClientWearer: matikan fisika/state Humanoid ala AvaSave, pertahankan Humanoid untuk pakaian & warna kulit
 local function prepareClone(model)
     for _, d in ipairs(model:GetDescendants()) do
@@ -1338,31 +1326,7 @@ local function unhideReal(sw)
     end
 end
 
-local function setupCrossRigAnimator(sw, rhum)
-    local chum = sw.clone and sw.clone.hum
-    if not chum then return end
-    local anim = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator")
-    anim.Parent = chum
-    for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do pcall(function() tr:Stop(0) end) end
-    local bank = (sw.clone.rig == Enum.HumanoidRigType.R6) and CW_ANIM_R6 or CW_ANIM_R15
-    sw.animTracks, sw.animObjs, sw.activeAnimKey = {}, {}, nil
-    for key, id in pairs(bank) do
-        local ok, tr = pcall(function()
-            local a = Instance.new("Animation")
-            a.AnimationId = id
-            a.Parent = chum
-            sw.animObjs[key] = a
-            local t = anim:LoadAnimation(a)
-            t.Looped = (key == "Idle" or key == "Walk" or key == "Run" or key == "Climb" or key == "Swim" or key == "SwimIdle" or key == "Sit")
-            t.Priority = Enum.AnimationPriority.Core
-            return t
-        end)
-        if ok and tr then sw.animTracks[key] = tr end
-    end
-    sw.rhum = rhum
-end
-
--- Hubungkan model avatar ke karakter target saat ini (penyembunyian ala AvaSave ClientWearer)
+-- Hubungkan model avatar ke karakter target saat ini (penyembunyian & animasi lintas-rig ala AvaSave ClientWearer)
 local function linkSwap(target, sw)
     local char = target.Character
     local rhum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1377,7 +1341,6 @@ local function linkSwap(target, sw)
     local sameRig = (sw.clone.rig == rhum.RigType)
     sw.useAnimator = not sameRig
     if sameRig then
-        -- Rig sama (misal R6->R6 atau R15->R15): salin Motor6D.Transform langsung agar emote/pose 1:1
         if sw.clone.hum then
             local anim = sw.clone.hum:FindFirstChildOfClass("Animator")
             if anim then pcall(function() anim:Destroy() end) end
@@ -1393,12 +1356,38 @@ local function linkSwap(target, sw)
             end
         end
     else
-        -- Rig berbeda (misal kamu R6 dan avatar sumber R15): gunakan Animator clone ala AvaSave
         sw.pairs = {}
-        setupCrossRigAnimator(sw, rhum)
+        local chum = sw.clone and sw.clone.hum
+        if chum then
+            local anim = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator")
+            anim.Parent = chum
+            for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do pcall(function() tr:Stop(0) end) end
+            local bank = (sw.clone.rig == Enum.HumanoidRigType.R6) and {
+                Idle = "rbxassetid://180435571", Walk = "rbxassetid://180426354", Run = "rbxassetid://180426354",
+                Jump = "rbxassetid://125750702", Fall = "rbxassetid://180436148", Climb = "rbxassetid://180436334",
+                Swim = "rbxassetid://180426354", SwimIdle = "rbxassetid://180435571", Sit = "rbxassetid://178130996",
+            } or {
+                Idle = "rbxassetid://507766388", Walk = "rbxassetid://913403211", Run = "rbxassetid://913384386",
+                Jump = "rbxassetid://507765000", Fall = "rbxassetid://507767968", Climb = "rbxassetid://507765644",
+                Swim = "rbxassetid://913389285", SwimIdle = "rbxassetid://507785072", Sit = "rbxassetid://507768133",
+            }
+            sw.animTracks, sw.animObjs, sw.activeAnimKey = {}, {}, nil
+            for key, id in pairs(bank) do
+                local ok, tr = pcall(function()
+                    local a = Instance.new("Animation")
+                    a.AnimationId = id
+                    a.Parent = chum
+                    sw.animObjs[key] = a
+                    local t = anim:LoadAnimation(a)
+                    t.Looped = (key == "Idle" or key == "Walk" or key == "Run" or key == "Climb" or key == "Swim" or key == "SwimIdle" or key == "Sit")
+                    t.Priority = Enum.AnimationPriority.Core
+                    return t
+                end)
+                if ok and tr then sw.animTracks[key] = tr end
+            end
+        end
     end
 
-    -- Sembunyikan karakter asli sepenuhnya (termasuk Decal, WrapLayer, Highlight, ForceField, dan partikel)
     sw.hidden, sw.hiddenLtm = {}, {}
     sw.parts, sw.decals, sw.emitters, sw.visibles = {}, {}, {}, {}
     local function hide(d)
@@ -1448,93 +1437,93 @@ local function stopSwap(target)
     return true
 end
 
-local function enforceHidden(sw)
-    for _, p in ipairs(sw.parts or {}) do
-        if p.Parent then
-            if p.Transparency ~= 1 then p.Transparency = 1 end
-            pcall(function() if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end end)
-        end
-    end
-    for _, d in ipairs(sw.decals or {}) do
-        if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
-    end
-    for _, e in ipairs(sw.emitters or {}) do
-        if e.Parent and e.Enabled then e.Enabled = false end
-    end
-    for _, v in ipairs(sw.visibles or {}) do
-        if v.Parent and v.Visible then v.Visible = false end
-    end
-end
-
-local function updateCrossRigAnim(sw)
-    if not sw.useAnimator or not sw.animTracks or not sw.rhum or not sw.rhrp then return end
-    local st = sw.rhum:GetState()
-    local vel = sw.rhrp.AssemblyLinearVelocity or sw.rhrp.Velocity
-    local horiz = Vector3.new(vel.X, 0, vel.Z).Magnitude
-    local key = "Idle"
-    if sw.rhum.Sit or st == Enum.HumanoidStateType.Seated then
-        key = "Sit"
-    elseif st == Enum.HumanoidStateType.Swimming then
-        key = (horiz > 1.5) and "Swim" or "SwimIdle"
-    elseif st == Enum.HumanoidStateType.Climbing then
-        key = "Climb"
-    elseif st == Enum.HumanoidStateType.Jumping then
-        key = "Jump"
-    elseif st == Enum.HumanoidStateType.Freefall then
-        key = "Fall"
-    elseif horiz > 12 then
-        key = "Run"
-    elseif horiz > 1.2 then
-        key = "Walk"
-    end
-    if sw.activeAnimKey ~= key then
-        if sw.activeAnimKey and sw.animTracks[sw.activeAnimKey] then
-            pcall(function() sw.animTracks[sw.activeAnimKey]:Stop(0.2) end)
-        end
-        sw.activeAnimKey = key
-        if sw.animTracks[key] then
-            pcall(function() sw.animTracks[key]:Play(0.2) end)
-        end
-    end
-end
-
--- Paksa CanCollide = false setiap physics step agar Humanoid clone tidak bertabrakan / bikin karakter ngeglitch
-RS.Stepped:Connect(function()
-    if not alive then return end
-    for _, sw in pairs(swaps) do
-        if sw.clone and sw.clone.model and sw.clone.model.Parent then
-            for _, cp in ipairs(sw.clone.parts or {}) do
-                if cp.Parent then
-                    if cp.CanCollide then cp.CanCollide = false end
-                    if cp.CanTouch then cp.CanTouch = false end
-                    if cp.CanQuery then cp.CanQuery = false end
-                end
+do
+    local function enforceHidden(sw)
+        for _, p in ipairs(sw.parts or {}) do
+            if p.Parent then
+                if p.Transparency ~= 1 then p.Transparency = 1 end
+                pcall(function() if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end end)
             end
         end
-        enforceHidden(sw)
+        for _, d in ipairs(sw.decals or {}) do
+            if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
+        end
+        for _, e in ipairs(sw.emitters or {}) do
+            if e.Parent and e.Enabled then e.Enabled = false end
+        end
+        for _, v in ipairs(sw.visibles or {}) do
+            if v.Parent and v.Visible then v.Visible = false end
+        end
     end
-end)
 
--- Jalankan setelah animasi/kamera Roblox selesai per frame agar posisi clone sinkron tanpa lag 1 frame
-pcall(function() RS:UnbindFromRenderStep("VS_AvatarClone") end)
-RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
-    if not alive then return end
-    for _, sw in pairs(swaps) do
-        local rhrp = sw.rhrp
-        if rhrp and rhrp.Parent and sw.clone.model.Parent then
-            sw.clone.hrp.CFrame = rhrp.CFrame * CFrame.new(0, sw.offsetY or 0, 0)
-            if sw.useAnimator then
-                updateCrossRigAnim(sw)
-            else
-                for _, pr in ipairs(sw.pairs or {}) do
-                    local rm, cm = pr[1], pr[2]
-                    if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+    local function updateCrossRigAnim(sw)
+        if not sw.useAnimator or not sw.animTracks or not sw.rhum or not sw.rhrp then return end
+        local st = sw.rhum:GetState()
+        local vel = sw.rhrp.AssemblyLinearVelocity or sw.rhrp.Velocity
+        local horiz = Vector3.new(vel.X, 0, vel.Z).Magnitude
+        local key = "Idle"
+        if sw.rhum.Sit or st == Enum.HumanoidStateType.Seated then
+            key = "Sit"
+        elseif st == Enum.HumanoidStateType.Swimming then
+            key = (horiz > 1.5) and "Swim" or "SwimIdle"
+        elseif st == Enum.HumanoidStateType.Climbing then
+            key = "Climb"
+        elseif st == Enum.HumanoidStateType.Jumping then
+            key = "Jump"
+        elseif st == Enum.HumanoidStateType.Freefall then
+            key = "Fall"
+        elseif horiz > 12 then
+            key = "Run"
+        elseif horiz > 1.2 then
+            key = "Walk"
+        end
+        if sw.activeAnimKey ~= key then
+            if sw.activeAnimKey and sw.animTracks[sw.activeAnimKey] then
+                pcall(function() sw.animTracks[sw.activeAnimKey]:Stop(0.2) end)
+            end
+            sw.activeAnimKey = key
+            if sw.animTracks[key] then
+                pcall(function() sw.animTracks[key]:Play(0.2) end)
+            end
+        end
+    end
+
+    RS.Stepped:Connect(function()
+        if not alive then return end
+        for _, sw in pairs(swaps) do
+            if sw.clone and sw.clone.model and sw.clone.model.Parent then
+                for _, cp in ipairs(sw.clone.parts or {}) do
+                    if cp.Parent then
+                        if cp.CanCollide then cp.CanCollide = false end
+                        if cp.CanTouch then cp.CanTouch = false end
+                        if cp.CanQuery then cp.CanQuery = false end
+                    end
                 end
             end
             enforceHidden(sw)
         end
-    end
-end)
+    end)
+
+    pcall(function() RS:UnbindFromRenderStep("VS_AvatarClone") end)
+    RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
+        if not alive then return end
+        for _, sw in pairs(swaps) do
+            local rhrp = sw.rhrp
+            if rhrp and rhrp.Parent and sw.clone.model.Parent then
+                sw.clone.hrp.CFrame = rhrp.CFrame * CFrame.new(0, sw.offsetY or 0, 0)
+                if sw.useAnimator then
+                    updateCrossRigAnim(sw)
+                else
+                    for _, pr in ipairs(sw.pairs or {}) do
+                        local rm, cm = pr[1], pr[2]
+                        if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+                    end
+                end
+                enforceHidden(sw)
+            end
+        end
+    end)
+end
 
 -- Kembalikan (berhasil?, keterangan)
 local function applySwap(target, kind, value)

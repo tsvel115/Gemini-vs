@@ -1048,7 +1048,7 @@ end)
 local avatarConns = {}
 local swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
 local avatarAuto = true   -- pasang ulang saat target respawn
-local avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
+local avatarMethod = "clone" -- "clone" (ClientWearer ala AvaSave), "auto", "direct" (ganti langsung)
 
 local function short(x) return string.sub(tostring(x), 1, 70) end
 
@@ -1247,33 +1247,47 @@ local function modelFromUserId(userId, rigType, log)
     return nil
 end
 
--- Siapkan model supaya hanya jadi "kulit": tanpa script/tabrakan/fisika, Humanoid tetap ada agar pakaian & warna kulit tetap tampil
+-- Animasi bawaan R6 & R15 untuk fallback lintas-rig (diadaptasi dari AvaSave ClientWearer)
+local CW_ANIM_R6 = {
+    Idle = "rbxassetid://180435571", Walk = "rbxassetid://180426354", Run = "rbxassetid://180426354",
+    Jump = "rbxassetid://125750702", Fall = "rbxassetid://180436148", Climb = "rbxassetid://180436334",
+    Swim = "rbxassetid://180426354", SwimIdle = "rbxassetid://180435571", Sit = "rbxassetid://178130996",
+}
+local CW_ANIM_R15 = {
+    Idle = "rbxassetid://507766388", Walk = "rbxassetid://913403211", Run = "rbxassetid://913384386",
+    Jump = "rbxassetid://507765000", Fall = "rbxassetid://507767968", Climb = "rbxassetid://507765644",
+    Swim = "rbxassetid://913389285", SwimIdle = "rbxassetid://507785072", Sit = "rbxassetid://507768133",
+}
+
+-- Siapkan model ClientWearer: matikan fisika/state Humanoid ala AvaSave, pertahankan Humanoid untuk pakaian & warna kulit
 local function prepareClone(model)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("LuaSourceContainer") or d:IsA("ForceField") or d:IsA("Sound") or d:IsA("BillboardGui") then
-            d:Destroy()
+            pcall(function() d:Destroy() end)
         end
     end
     for _, t in ipairs(model:GetChildren()) do
-        if t:IsA("Tool") then t:Destroy() end
+        if t:IsA("Tool") then pcall(function() t:Destroy() end) end
     end
-    local hrp = model:FindFirstChild("HumanoidRootPart")
+    local hrp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
     if not hrp then return nil, "model avatar tidak punya HumanoidRootPart" end
     local hum = model:FindFirstChildOfClass("Humanoid")
     local hip = hum and hum.HipHeight or 0
     local rig = hum and hum.RigType
     if hum then
-        local anim = hum:FindFirstChildOfClass("Animator")
-        if anim then anim:Destroy() end
         pcall(function()
             hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
             hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+            hum.RequiresNeck = false
+            hum.AutomaticScalingEnabled = false
             hum.PlatformStand = true
+            pcall(function() hum.EvaluateStateMachine = false end)
             for _, st in ipairs(Enum.HumanoidStateType:GetEnumItems()) do
                 if st ~= Enum.HumanoidStateType.None then
                     pcall(function() hum:SetStateEnabled(st, false) end)
                 end
             end
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.None) end)
         end)
     end
     local cloneParts = {}
@@ -1288,7 +1302,7 @@ local function prepareClone(model)
         end
     end
     model.Name = "VSClone"
-    return {model = model, hrp = hrp, parts = cloneParts, rootH = hip + hrp.Size.Y / 2, rig = rig}
+    return {model = model, hrp = hrp, hum = hum, parts = cloneParts, rootH = hip + hrp.Size.Y / 2, rig = rig}
 end
 
 local function unhideReal(sw)
@@ -1297,21 +1311,58 @@ local function unhideReal(sw)
             if inst.Parent then
                 if inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture") then
                     inst.Transparency = old
+                elseif inst:IsA("ForceField") or inst:IsA("SelectionBox") or inst:IsA("SelectionSphere") then
+                    inst.Visible = old
                 else
                     inst.Enabled = old
                 end
             end
         end)
     end
-    sw.hidden = {}
-    sw.parts, sw.decals, sw.emitters = {}, {}, {}
+    for inst, oldLtm in pairs(sw.hiddenLtm or {}) do
+        pcall(function() if inst.Parent then inst.LocalTransparencyModifier = oldLtm end end)
+    end
+    sw.hidden, sw.hiddenLtm = {}, {}
+    sw.parts, sw.decals, sw.emitters, sw.visibles = {}, {}, {}, {}
+    if sw.animTracks then
+        for _, tr in pairs(sw.animTracks) do pcall(function() tr:Stop(0) end) end
+        sw.animTracks = nil
+    end
+    if sw.animObjs then
+        for _, ao in pairs(sw.animObjs) do pcall(function() ao:Destroy() end) end
+        sw.animObjs = nil
+    end
     if sw.addConn then
         pcall(function() sw.addConn:Disconnect() end)
         sw.addConn = nil
     end
 end
 
--- Hubungkan model avatar ke karakter target saat ini
+local function setupCrossRigAnimator(sw, rhum)
+    local chum = sw.clone and sw.clone.hum
+    if not chum then return end
+    local anim = chum:FindFirstChildOfClass("Animator") or Instance.new("Animator")
+    anim.Parent = chum
+    for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do pcall(function() tr:Stop(0) end) end
+    local bank = (sw.clone.rig == Enum.HumanoidRigType.R6) and CW_ANIM_R6 or CW_ANIM_R15
+    sw.animTracks, sw.animObjs, sw.activeAnimKey = {}, {}, nil
+    for key, id in pairs(bank) do
+        local ok, tr = pcall(function()
+            local a = Instance.new("Animation")
+            a.AnimationId = id
+            a.Parent = chum
+            sw.animObjs[key] = a
+            local t = anim:LoadAnimation(a)
+            t.Looped = (key == "Idle" or key == "Walk" or key == "Run" or key == "Climb" or key == "Swim" or key == "SwimIdle" or key == "Sit")
+            t.Priority = Enum.AnimationPriority.Core
+            return t
+        end)
+        if ok and tr then sw.animTracks[key] = tr end
+    end
+    sw.rhum = rhum
+end
+
+-- Hubungkan model avatar ke karakter target saat ini (penyembunyian ala AvaSave ClientWearer)
 local function linkSwap(target, sw)
     local char = target.Character
     local rhum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1320,27 +1371,46 @@ local function linkSwap(target, sw)
 
     unhideReal(sw)
     sw.rhrp = rhrp
+    sw.rhum = rhum
     sw.offsetY = sw.clone.rootH - (rhum.HipHeight + rhrp.Size.Y / 2)
 
-    -- pasangkan sendi (Motor6D) berdasarkan nama supaya animasi ikut
-    local cmap = {}
-    for _, m in ipairs(sw.clone.model:GetDescendants()) do
-        if m:IsA("Motor6D") then cmap[m.Name] = m end
-    end
-    sw.pairs = {}
-    for _, m in ipairs(char:GetDescendants()) do
-        if m:IsA("Motor6D") and cmap[m.Name] then
-            table.insert(sw.pairs, {m, cmap[m.Name]})
+    local sameRig = (sw.clone.rig == rhum.RigType)
+    sw.useAnimator = not sameRig
+    if sameRig then
+        -- Rig sama (misal R6->R6 atau R15->R15): salin Motor6D.Transform langsung agar emote/pose 1:1
+        if sw.clone.hum then
+            local anim = sw.clone.hum:FindFirstChildOfClass("Animator")
+            if anim then pcall(function() anim:Destroy() end) end
         end
+        local cmap = {}
+        for _, m in ipairs(sw.clone.model:GetDescendants()) do
+            if m:IsA("Motor6D") then cmap[m.Name] = m end
+        end
+        sw.pairs = {}
+        for _, m in ipairs(char:GetDescendants()) do
+            if m:IsA("Motor6D") and cmap[m.Name] then
+                table.insert(sw.pairs, {m, cmap[m.Name]})
+            end
+        end
+    else
+        -- Rig berbeda (misal kamu R6 dan avatar sumber R15): gunakan Animator clone ala AvaSave
+        sw.pairs = {}
+        setupCrossRigAnimator(sw, rhum)
     end
 
-    -- sembunyikan karakter asli sepenuhnya (termasuk wajah/Decal, Layered Clothing/WrapLayer, dan partikel)
-    sw.parts, sw.decals, sw.emitters = {}, {}, {}
+    -- Sembunyikan karakter asli sepenuhnya (termasuk Decal, WrapLayer, Highlight, ForceField, dan partikel)
+    sw.hidden, sw.hiddenLtm = {}, {}
+    sw.parts, sw.decals, sw.emitters, sw.visibles = {}, {}, {}, {}
     local function hide(d)
+        if sw.clone and sw.clone.model and d:IsDescendantOf(sw.clone.model) then return end
         pcall(function()
             if d:IsA("BasePart") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
                 d.Transparency = 1
+                pcall(function()
+                    if sw.hiddenLtm[d] == nil then sw.hiddenLtm[d] = d.LocalTransparencyModifier end
+                    d.LocalTransparencyModifier = 1
+                end)
                 table.insert(sw.parts, d)
             elseif d:IsA("Decal") or d:IsA("Texture") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
@@ -1352,11 +1422,15 @@ local function linkSwap(target, sw)
                 table.insert(sw.emitters, d)
             elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
                 or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Highlight")
-                or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+                or d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("Light") then
                 if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
                 d.Enabled = false
                 if d:IsA("ParticleEmitter") then pcall(function() d:Clear() end) end
                 table.insert(sw.emitters, d)
+            elseif d:IsA("ForceField") or d:IsA("SelectionBox") or d:IsA("SelectionSphere") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Visible end
+                d.Visible = false
+                table.insert(sw.visibles, d)
             end
         end)
     end
@@ -1376,13 +1450,51 @@ end
 
 local function enforceHidden(sw)
     for _, p in ipairs(sw.parts or {}) do
-        if p.Parent and p.Transparency ~= 1 then p.Transparency = 1 end
+        if p.Parent then
+            if p.Transparency ~= 1 then p.Transparency = 1 end
+            pcall(function() if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end end)
+        end
     end
     for _, d in ipairs(sw.decals or {}) do
         if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
     end
     for _, e in ipairs(sw.emitters or {}) do
         if e.Parent and e.Enabled then e.Enabled = false end
+    end
+    for _, v in ipairs(sw.visibles or {}) do
+        if v.Parent and v.Visible then v.Visible = false end
+    end
+end
+
+local function updateCrossRigAnim(sw)
+    if not sw.useAnimator or not sw.animTracks or not sw.rhum or not sw.rhrp then return end
+    local st = sw.rhum:GetState()
+    local vel = sw.rhrp.AssemblyLinearVelocity or sw.rhrp.Velocity
+    local horiz = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    local key = "Idle"
+    if sw.rhum.Sit or st == Enum.HumanoidStateType.Seated then
+        key = "Sit"
+    elseif st == Enum.HumanoidStateType.Swimming then
+        key = (horiz > 1.5) and "Swim" or "SwimIdle"
+    elseif st == Enum.HumanoidStateType.Climbing then
+        key = "Climb"
+    elseif st == Enum.HumanoidStateType.Jumping then
+        key = "Jump"
+    elseif st == Enum.HumanoidStateType.Freefall then
+        key = "Fall"
+    elseif horiz > 12 then
+        key = "Run"
+    elseif horiz > 1.2 then
+        key = "Walk"
+    end
+    if sw.activeAnimKey ~= key then
+        if sw.activeAnimKey and sw.animTracks[sw.activeAnimKey] then
+            pcall(function() sw.animTracks[sw.activeAnimKey]:Stop(0.2) end)
+        end
+        sw.activeAnimKey = key
+        if sw.animTracks[key] then
+            pcall(function() sw.animTracks[key]:Play(0.2) end)
+        end
     end
 end
 
@@ -1411,9 +1523,13 @@ RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
         local rhrp = sw.rhrp
         if rhrp and rhrp.Parent and sw.clone.model.Parent then
             sw.clone.hrp.CFrame = rhrp.CFrame * CFrame.new(0, sw.offsetY or 0, 0)
-            for _, pr in ipairs(sw.pairs or {}) do
-                local rm, cm = pr[1], pr[2]
-                if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+            if sw.useAnimator then
+                updateCrossRigAnim(sw)
+            else
+                for _, pr in ipairs(sw.pairs or {}) do
+                    local rm, cm = pr[1], pr[2]
+                    if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+                end
             end
             enforceHidden(sw)
         end
@@ -1458,7 +1574,7 @@ local function applySwap(target, kind, value)
     return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
 end
 
--- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
+-- Pilih metode sesuai pengaturan: salinan (ClientWearer), langsung, atau otomatis
 local function applyAvatar(target, kind, value)
     local log = {}
     if avatarMethod ~= "clone" then

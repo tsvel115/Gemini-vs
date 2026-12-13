@@ -1,0 +1,2319 @@
+-- Visual Shader + Freecam + Clone Outfit (client-side, untuk executor)
+local Lighting = game:GetService("Lighting")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("RunService")
+local Players = game:GetService("Players")
+local plr = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+
+-- Satu instance saja: kalau script dijalankan ulang, instance lama dibersihkan dulu
+local env = (getgenv and getgenv()) or _G
+if env.__VisualShaderCleanup then pcall(env.__VisualShaderCleanup) end
+local alive = true
+
+local function get(cls, parent)
+    local o = parent:FindFirstChildOfClass(cls) or Instance.new(cls)
+    o.Parent = parent
+    return o
+end
+
+-- Catat efek mana yang memang sudah ada dari game (dipakai tombol Reset)
+local had = {
+    cc     = Lighting:FindFirstChildOfClass("ColorCorrectionEffect") ~= nil,
+    bloom  = Lighting:FindFirstChildOfClass("BloomEffect") ~= nil,
+    rays   = Lighting:FindFirstChildOfClass("SunRaysEffect") ~= nil,
+    atm    = Lighting:FindFirstChildOfClass("Atmosphere") ~= nil,
+    clouds = workspace.Terrain:FindFirstChildOfClass("Clouds") ~= nil,
+    blur   = Lighting:FindFirstChildOfClass("BlurEffect") ~= nil,
+    cam    = true,
+    terrain = true,
+}
+
+local cc     = get("ColorCorrectionEffect", Lighting)
+local bloom  = get("BloomEffect", Lighting)
+local dof = Lighting:FindFirstChild("TestDOF")
+    or (cam and cam:FindFirstChild("TestDOF"))
+    or Instance.new("DepthOfFieldEffect")
+dof.Name = "TestDOF"
+dof.Parent = dof.Parent or Lighting
+local rays   = get("SunRaysEffect", Lighting)
+local atm    = get("Atmosphere", Lighting)
+local clouds = get("Clouds", workspace.Terrain)
+local blur   = get("BlurEffect", Lighting)
+if not had.blur then blur.Size = 0 end -- efek buatan script tidak boleh mengaburkan layar
+
+-- Pastikan efek aktif, dan matikan efek duplikat bawaan game yang bisa menimpa
+for _, e in ipairs(Lighting:GetChildren()) do
+    if (e:IsA("ColorCorrectionEffect") and e ~= cc)
+    or (e:IsA("BloomEffect") and e ~= bloom)
+    or (e:IsA("SunRaysEffect") and e ~= rays) then
+        e.Enabled = false
+    end
+end
+cc.Enabled, bloom.Enabled, rays.Enabled, blur.Enabled = true, true, true, true
+
+-- DOF: instance sendiri, nilai awal langsung terlihat (dekat tajam, jauh blur)
+local DOF_DEF = {far = 0.8, near = 0, focus = 20, radius = 10}
+local dofParentMode = (dof.Parent == Lighting) and "Lighting" or "Camera"
+local dofLock = true
+
+local function dofTarget()
+    return dofParentMode == "Camera" and workspace.CurrentCamera or Lighting
+end
+
+local dofVals = {far = DOF_DEF.far, near = DOF_DEF.near, focus = DOF_DEF.focus, radius = DOF_DEF.radius}
+
+local function setDOF(far, near, focus, radius)
+    dofVals.far, dofVals.near, dofVals.focus, dofVals.radius = far, near, focus, radius
+    dof.Enabled = true
+    dof.FarIntensity = far
+    dof.NearIntensity = near
+    dof.FocusDistance = focus
+    dof.InFocusRadius = radius
+end
+
+local function otherDOFs()
+    local list = {}
+    for _, p in ipairs({Lighting, workspace.CurrentCamera}) do
+        for _, e in ipairs(p:GetChildren()) do
+            if e:IsA("DepthOfFieldEffect") and e ~= dof then
+                table.insert(list, e)
+            end
+        end
+    end
+    return list
+end
+
+local function killOtherDOFs()
+    for _, e in ipairs(otherDOFs()) do e.Enabled = false end
+end
+
+setDOF(DOF_DEF.far, DOF_DEF.near, DOF_DEF.focus, DOF_DEF.radius)
+killOtherDOFs()
+
+-- Mode kunci: terapkan ulang tiap frame kalau game menimpa efek
+RS.Heartbeat:Connect(function()
+    if not alive or not dofLock then return end
+    if dof.Parent ~= dofTarget() then dof.Parent = dofTarget() end
+    setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
+    killOtherDOFs()
+end)
+
+local S = {}
+local keyOf, orig = {}, {}
+local saved = {} -- nilai slider yang sudah kamu atur (dipakai ulang setelah ganti map)
+
+-- Objek diambil saat dipakai (bukan disimpan), supaya tetap benar kalau efeknya dibuat ulang
+local getObj = {
+    cc     = function() return cc end,
+    bloom  = function() return bloom end,
+    rays   = function() return rays end,
+    atm    = function() return atm end,
+    clouds = function() return clouds end,
+    light  = function() return Lighting end,
+    blur   = function() return blur end,
+    cam    = function() return cam end,
+    terrain = function() return workspace.Terrain end,
+}
+
+local function add(name, min, max, key, p)
+    local f = getObj[key]
+    keyOf[name] = key
+    table.insert(S, {name, min, max, function() return f()[p] end, function(v) f()[p] = v end})
+end
+
+-- Warna
+add("Saturation", -1, 2, "cc", "Saturation")
+add("Contrast", -1, 1, "cc", "Contrast")
+add("Brightness", -1, 1, "cc", "Brightness")
+for _, ch in ipairs({"R", "G", "B"}) do
+    keyOf["Tint " .. ch] = "cc"
+    table.insert(S, {"Tint " .. ch, 0, 1,
+        function() return cc.TintColor[ch] end,
+        function(v)
+            local c = cc.TintColor
+            cc.TintColor = Color3.new(ch == "R" and v or c.R, ch == "G" and v or c.G, ch == "B" and v or c.B)
+        end})
+end
+
+-- Matahari & cahaya
+add("Time of Day", 0, 24, "light", "ClockTime")
+add("Sun Brightness", 0, 10, "light", "Brightness")
+add("Exposure", -3, 3, "light", "ExposureCompensation")
+add("Sun Glare", 0, 10, "atm", "Glare")
+add("Sun Rays", 0, 1, "rays", "Intensity")
+add("Rays Spread", 0, 1, "rays", "Spread")
+add("Bloom", 0, 3, "bloom", "Intensity")
+add("Bloom Size", 0, 56, "bloom", "Size")
+add("Bloom Threshold", 0, 4, "bloom", "Threshold")
+
+-- DOF
+local function addDOF(name, min, max, key, prop)
+    table.insert(S, {name, min, max,
+        function() return dof[prop] end,
+        function(v)
+            dofVals[key] = v
+            dof.Enabled = true
+            dof[prop] = v
+        end})
+end
+addDOF("DOF Far", 0, 1, "far", "FarIntensity")
+addDOF("DOF Near", 0, 1, "near", "NearIntensity")
+addDOF("DOF Focus Dist", 0, 300, "focus", "FocusDistance")
+addDOF("DOF Radius", 0, 100, "radius", "InFocusRadius")
+
+-- Fog & awan
+add("Fog Density", 0, 1, "atm", "Density")
+add("Fog Haze", 0, 10, "atm", "Haze")
+add("Fog Offset", 0, 1, "atm", "Offset")
+add("Cloud Cover", 0, 1, "clouds", "Cover")
+add("Cloud Density", 0, 1, "clouds", "Density")
+
+-- ===== Lantai basah (Reflectance) - hanya terlihat di layarmu =====
+local wet, wetMat = 0, true
+local wetKeep = 0.7 -- seberapa banyak tekstur/decal asli part dipertahankan (1 = tidak diubah)
+local wetScanned, needScan, needUpdate, needRescan = false, false, false, false
+local wetAll = false -- false = hanya lantai, true = semua part besar
+local floors = env.__VS_FLOORS or {} -- part -> {Reflectance asli, Material asli, {tekstur}}
+env.__VS_FLOORS = floors -- dibagi antar instance supaya nilai asli tidak hilang saat script dijalankan ulang
+local pendingParts = {}
+
+-- Mode "Lantai": part yang salah satu sumbunya tegak, dengan sisi datar >= 4 stud
+-- (boleh tebal sampai 60 stud, dan boleh diputar).
+-- Mode "Semua": semua part solid yang cukup besar (>= 4 stud di sisi terpanjang).
+local function floorReason(p)
+    if not p:IsA("BasePart") or p:IsA("Terrain") then return false, "bukan part biasa" end
+    if p.Transparency >= 0.95 then return false, "hampir transparan" end
+    local m = p:FindFirstAncestorOfClass("Model")
+    if m and Players:GetPlayerFromCharacter(m) then return false, "bagian karakter" end
+    local cf, s = p.CFrame, p.Size
+    if wetAll then
+        if math.max(s.X, s.Y, s.Z) < 4 then return false, "terlalu kecil" end
+        return true, "ok (mode semua)"
+    end
+    local axes = {
+        {cf.RightVector, s.X, s.Y, s.Z},
+        {cf.UpVector, s.Y, s.X, s.Z},
+        {cf.LookVector, s.Z, s.X, s.Y},
+    }
+    local flat = false
+    for _, a in ipairs(axes) do
+        if math.abs(a[1].Y) > 0.9 then
+            flat = a[3] >= 4 and a[4] >= 4 and a[2] <= 60
+            if not flat then return false, "ukuran tidak cocok sebagai lantai" end
+        end
+    end
+    if not flat then return false, "miring (tidak datar)" end
+    return true, "ok"
+end
+
+local function isFloor(p)
+    return (floorReason(p))
+end
+
+local function applyWet(p, o)
+    p.Reflectance = wet
+    p.Material = wetMat and Enum.Material.SmoothPlastic or o[2]
+    for c, t0 in pairs(o[3]) do
+        if c.Parent then
+            c.Transparency = 1 - (1 - t0) * wetKeep
+        end
+    end
+end
+
+local function wetPart(p)
+    if not isFloor(p) then return end
+    local o = floors[p]
+    if not o then
+        o = {p.Reflectance, p.Material, {}}
+        floors[p] = o
+    end
+    for _, c in ipairs(p:GetChildren()) do
+        if (c:IsA("Texture") or c:IsA("Decal")) and o[3][c] == nil then
+            o[3][c] = c.Transparency
+        end
+    end
+    applyWet(p, o)
+end
+
+local function setWet(v)
+    if v == wet then return end
+    wet = v
+    if v > 0 and not wetScanned then needScan = true end
+    needUpdate = true
+end
+
+local function wetRestore()
+    for p, o in pairs(floors) do
+        pcall(function()
+            if p.Parent then
+                p.Reflectance = o[1]
+                p.Material = o[2]
+            end
+            for c, t0 in pairs(o[3]) do
+                if c.Parent then c.Transparency = t0 end
+            end
+        end)
+        floors[p] = nil
+    end
+    wetScanned = false
+end
+
+table.insert(S, {"Lantai Basah", 0, 1, function() return wet end, setWet})
+
+local function setWetKeep(v)
+    if v == wetKeep then return end
+    wetKeep = v
+    needUpdate = true
+end
+table.insert(S, {"Tekstur Dipertahankan", 0, 1, function() return wetKeep end, setWetKeep})
+
+-- ===== Opsi lanjutan (properti Lighting, Atmosphere, Clouds, Terrain, kamera) =====
+local hooks = {}
+local EXTRA_DISPLAY = {}
+local CH_NAME = {R = "merah", G = "hijau", B = "biru"}
+
+local function addColor(prefix, key, prop, label)
+    local f = getObj[key]
+    for _, ch in ipairs({"R", "G", "B"}) do
+        local name = prefix .. " " .. ch
+        keyOf[name] = key
+        EXTRA_DISPLAY[name] = label .. " " .. CH_NAME[ch]
+        table.insert(S, {name, 0, 1,
+            function() return f()[prop][ch] end,
+            function(v)
+                if key == "atm" and hooks.onAtmColor then hooks.onAtmColor() end
+                local obj = f()
+                local c = obj[prop]
+                obj[prop] = Color3.new(ch == "R" and v or c.R, ch == "G" and v or c.G, ch == "B" and v or c.B)
+            end})
+    end
+end
+
+local function addX(name, label, min, max, key, prop)
+    add(name, min, max, key, prop)
+    EXTRA_DISPLAY[name] = label
+end
+
+addColor("Ambient", "light", "Ambient", "Ambient")
+addColor("Outdoor", "light", "OutdoorAmbient", "Outdoor")
+addColor("Shift Atas", "light", "ColorShift_Top", "Cahaya matahari")
+addColor("Shift Bawah", "light", "ColorShift_Bottom", "Cahaya pantulan")
+addColor("Fog Warna", "light", "FogColor", "Kabut")
+addColor("Warna Atmosfer", "atm", "Color", "Atmosfer")
+addColor("Decay", "atm", "Decay", "Horizon")
+addColor("Warna Awan", "clouds", "Color", "Awan")
+addColor("Warna Air", "terrain", "WaterColor", "Air")
+addX("Latitude", "Lintang geografis", 0, 90, "light", "GeographicLatitude")
+addX("Env Diffuse", "Cahaya lingkungan (diffuse)", 0, 1, "light", "EnvironmentDiffuseScale")
+addX("Env Specular", "Pantulan lingkungan (specular)", 0, 1, "light", "EnvironmentSpecularScale")
+addX("Shadow Softness", "Kelembutan bayangan", 0, 1, "light", "ShadowSoftness")
+addX("Fog Start", "Kabut klasik: mulai", 0, 2000, "light", "FogStart")
+addX("Fog End", "Kabut klasik: akhir", 10, 5000, "light", "FogEnd")
+addX("Blur Size", "Blur layar", 0, 56, "blur", "Size")
+addX("FOV", "Sudut pandang (FOV)", 1, 120, "cam", "FieldOfView")
+addX("Air Reflectance", "Pantulan air", 0, 1, "terrain", "WaterReflectance")
+addX("Air Transparency", "Transparansi air", 0, 1, "terrain", "WaterTransparency")
+addX("Air Wave Size", "Ukuran gelombang air", 0, 1, "terrain", "WaterWaveSize")
+addX("Air Wave Speed", "Kecepatan gelombang air", 0, 100, "terrain", "WaterWaveSpeed")
+
+-- Daftar penyegar slider (diisi oleh UI)
+local refreshers = {}
+local function refreshAll()
+    for _, f in ipairs(refreshers) do pcall(f) end
+end
+
+-- Worker lantai basah: scan sekali, lalu hanya memproses part baru (misalnya map baru)
+workspace.DescendantAdded:Connect(function(d)
+    if alive and wet > 0 and d:IsA("BasePart") then table.insert(pendingParts, d) end
+end)
+
+local wetCycle = 0
+task.spawn(function()
+    while alive do
+        pcall(function()
+            if needRescan then
+                needRescan = false
+                wetRestore()
+                if wet > 0 then needScan = true end
+            end
+            if wet <= 0 then
+                if wetScanned or next(floors) ~= nil then wetRestore() end
+                needScan, needUpdate = false, false
+            elseif needScan then
+                needScan, needUpdate, wetScanned = false, false, true
+                local n = 0
+                for _, d in ipairs(workspace:GetDescendants()) do
+                    if d:IsA("BasePart") then wetPart(d) end
+                    n = n + 1
+                    if n % 500 == 0 then task.wait() end
+                end
+            elseif needUpdate then
+                needUpdate = false
+                for p, o in pairs(floors) do
+                    if p.Parent then applyWet(p, o) else floors[p] = nil end
+                end
+            end
+            wetCycle = wetCycle + 1
+            if wetCycle % 20 == 0 then
+                for p in pairs(floors) do
+                    if not p.Parent then floors[p] = nil end
+                end
+            end
+            if wet > 0 and #pendingParts > 0 then
+                local list = pendingParts
+                pendingParts = {}
+                for _, p in ipairs(list) do
+                    if p.Parent then wetPart(p) end
+                end
+            end
+        end)
+        task.wait(0.5)
+    end
+end)
+
+-- ===== Preset, Reset, Skybox =====
+local NEUTRAL = {
+    Saturation = 0, Contrast = 0, Brightness = 0,
+    ["Tint R"] = 1, ["Tint G"] = 1, ["Tint B"] = 1,
+    Bloom = 0, ["Bloom Size"] = 24, ["Bloom Threshold"] = 2,
+    ["Sun Rays"] = 0, ["Rays Spread"] = 1, ["Sun Glare"] = 0,
+    ["Fog Density"] = 0, ["Fog Haze"] = 0, ["Fog Offset"] = 0,
+    ["Cloud Cover"] = 0, ["Cloud Density"] = 0.5,
+    ["DOF Far"] = 0, ["DOF Near"] = 0, ["DOF Focus Dist"] = 20, ["DOF Radius"] = 10,
+    ["Lantai Basah"] = 0, ["Tekstur Dipertahankan"] = 0.7, ["Blur Size"] = 0,
+}
+
+-- Nilai awal (sebelum kamu mengubah apa pun) untuk tombol Reset
+local byName = {}
+for _, sl in ipairs(S) do
+    orig[sl[1]] = sl[4]()
+    byName[sl[1]] = sl
+end
+local origAtm = {Color = atm.Color, Decay = atm.Decay}
+
+local function resetValue(name)
+    local k = keyOf[name]
+    if k == nil then return NEUTRAL[name] end
+    if k == "light" or had[k] then return orig[name] end
+    return NEUTRAL[name] -- efek ini dibuat oleh script, jadi "semula" = netral
+end
+
+-- Skybox
+local skyFaces = {"SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"}
+local SKY_PROPS = {"StarCount", "SunTextureId", "MoonTextureId", "SunAngularSize", "MoonAngularSize",
+                   "CelestialBodiesShown", "SkyboxOrientation"}
+local skyStars, skyFacesCfg, skyExtra = nil, nil, nil
+local skyOrig, mySky = nil, nil
+local atmCfg = nil
+local origShadows = Lighting.GlobalShadows
+local shadowsOverride = nil
+local skyFxOn = true -- ikut terapkan efek bawaan aset skybox (bloom, atmosfer, dll)
+
+local function setSkyProp(sk, k, v)
+    pcall(function() sk[k] = v end)
+end
+
+local function snapshotSky(sk)
+    local t = {}
+    for _, f in ipairs(skyFaces) do t[f] = sk[f] end
+    for _, p in ipairs(SKY_PROPS) do
+        local okp, v = pcall(function() return sk[p] end)
+        if okp then t[p] = v end
+    end
+    return t
+end
+
+local function restoreSky()
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if type(skyOrig) == "table" and sk then
+        for _, f in ipairs(skyFaces) do sk[f] = skyOrig[f] end
+        for _, p in ipairs(SKY_PROPS) do
+            if skyOrig[p] ~= nil then setSkyProp(sk, p, skyOrig[p]) end
+        end
+    elseif skyOrig == false and mySky and mySky.Parent then
+        mySky:Destroy()
+    end
+    skyOrig, mySky = nil, nil
+end
+
+local function skyWanted()
+    return skyStars ~= nil or skyFacesCfg ~= nil or skyExtra ~= nil
+end
+
+local function refreshSky()
+    if not skyWanted() then
+        if skyOrig ~= nil then restoreSky() end
+        return
+    end
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if skyOrig == nil then skyOrig = sk and snapshotSky(sk) or false end
+    if not sk then
+        sk = Instance.new("Sky")
+        sk.Parent = Lighting
+        mySky = sk
+    end
+    local want = {}
+    if skyExtra then
+        for k, v in pairs(skyExtra) do want[k] = v end
+    end
+    if skyStars ~= nil then want.StarCount = skyStars end
+    for _, p in ipairs(SKY_PROPS) do
+        if want[p] ~= nil then
+            setSkyProp(sk, p, want[p])
+        elseif type(skyOrig) == "table" and skyOrig[p] ~= nil then
+            setSkyProp(sk, p, skyOrig[p])
+        end
+    end
+    for i, f in ipairs(skyFaces) do
+        if skyFacesCfg then
+            sk[f] = skyFacesCfg[i]
+        elseif type(skyOrig) == "table" then
+            sk[f] = skyOrig[f]
+        end
+    end
+end
+
+-- Dipanggil berkala oleh loop pemulihan (warna atmosfer + skybox)
+local function reapplyExtras()
+    pcall(function()
+        if atmCfg then
+            atm.Color = atmCfg.Color
+            atm.Decay = atmCfg.Decay
+        end
+        if skyWanted() then refreshSky() end
+        if shadowsOverride ~= nil then Lighting.GlobalShadows = shadowsOverride end
+    end)
+end
+
+-- Saat warna atmosfer diubah lewat slider, pindahkan nilai preset ke penyimpanan slider
+hooks.onAtmColor = function()
+    if atmCfg then
+        local c, d = atmCfg.Color, atmCfg.Decay
+        saved["Warna Atmosfer R"], saved["Warna Atmosfer G"], saved["Warna Atmosfer B"] = c.R, c.G, c.B
+        saved["Decay R"], saved["Decay G"], saved["Decay B"] = d.R, d.G, d.B
+        atmCfg = nil
+    end
+end
+
+-- Pengaturan langit (Sky) langsung dari slider
+local function skyGet(prop, default)
+    local sk = Lighting:FindFirstChildOfClass("Sky")
+    if sk then
+        local okp, v = pcall(function() return sk[prop] end)
+        if okp then return v end
+    end
+    return default
+end
+
+local function setSkyExtra(k, v)
+    local t = {}
+    if skyExtra then
+        for kk, vv in pairs(skyExtra) do t[kk] = vv end
+    end
+    if t[k] == v then return end
+    t[k] = v
+    skyExtra = t
+    refreshSky()
+end
+
+local function setSkyStars(v)
+    v = math.floor(v + 0.5)
+    if skyStars == v then return end
+    skyStars = v
+    refreshSky()
+end
+
+local function setOrient(axis, v)
+    local o = (skyExtra and skyExtra.SkyboxOrientation) or skyGet("SkyboxOrientation", Vector3.zero)
+    setSkyExtra("SkyboxOrientation", Vector3.new(axis == "X" and v or o.X, axis == "Y" and v or o.Y, axis == "Z" and v or o.Z))
+end
+
+local SKY_SLIDERS = {
+    {"Jumlah Bintang", 0, 5000, function() return skyGet("StarCount", 0) end, setSkyStars},
+    {"Ukuran Matahari", 0, 21, function() return skyGet("SunAngularSize", 21) end, function(v) setSkyExtra("SunAngularSize", v) end},
+    {"Ukuran Bulan", 0, 11, function() return skyGet("MoonAngularSize", 11) end, function(v) setSkyExtra("MoonAngularSize", v) end},
+    {"Putar Skybox X", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).X end, function(v) setOrient("X", v) end},
+    {"Putar Skybox Y", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).Y end, function(v) setOrient("Y", v) end},
+    {"Putar Skybox Z", -180, 180, function() return skyGet("SkyboxOrientation", Vector3.zero).Z end, function(v) setOrient("Z", v) end},
+}
+
+-- Data preset
+local C = Color3.fromRGB
+local PRESETS = {
+    {name = "Sinematik",
+     v = {Saturation = -0.05, Contrast = 0.25, Brightness = -0.02,
+          ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.88,
+          Bloom = 0.5, ["Bloom Size"] = 30, ["Bloom Threshold"] = 1.2, ["Sun Rays"] = 0.1,
+          ["DOF Far"] = 0.5, ["DOF Focus Dist"] = 60, ["DOF Radius"] = 30}},
+    {name = "Cerah Vivid",
+     v = {Saturation = 0.5, Contrast = 0.15, Brightness = 0.03,
+          Bloom = 0.4, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.15,
+          ["Time of Day"] = 14, ["Sun Brightness"] = 3}},
+    {name = "Sore Hangat",
+     v = {["Time of Day"] = 17.3, Saturation = 0.2, Contrast = 0.2, Exposure = 0.2,
+          ["Tint R"] = 1, ["Tint G"] = 0.9, ["Tint B"] = 0.78,
+          Bloom = 0.6, ["Bloom Size"] = 36, ["Bloom Threshold"] = 1.1,
+          ["Sun Rays"] = 0.3, ["Rays Spread"] = 0.9, ["Sun Glare"] = 2,
+          ["Fog Density"] = 0.3, ["Fog Haze"] = 1.5,
+          ["Cloud Cover"] = 0.4, ["Cloud Density"] = 0.5},
+     atm = {C(255, 190, 140), C(255, 150, 90)}},
+    {name = "Malam Hujan",
+     v = {["Time of Day"] = 0, Saturation = -0.25, Contrast = 0.3, Brightness = -0.05,
+          ["Tint R"] = 0.8, ["Tint G"] = 0.88, ["Tint B"] = 1,
+          Bloom = 0.9, ["Bloom Size"] = 40, ["Bloom Threshold"] = 0.9,
+          ["Fog Density"] = 0.45, ["Fog Haze"] = 3, ["Lantai Basah"] = 0.55,
+          ["Cloud Cover"] = 0.8, ["Cloud Density"] = 0.8,
+          ["DOF Far"] = 0.4, ["DOF Focus Dist"] = 50, ["DOF Radius"] = 30},
+     atm = {C(90, 100, 130), C(60, 70, 110)}, stars = 800},
+    {name = "Pagi Berkabut",
+     v = {["Time of Day"] = 7, Saturation = -0.15, Contrast = -0.05, Brightness = 0.05,
+          ["Tint R"] = 0.92, ["Tint G"] = 0.97, ["Tint B"] = 1,
+          ["Fog Density"] = 0.5, ["Fog Haze"] = 4, ["Fog Offset"] = 0.2,
+          Bloom = 0.5, ["Bloom Size"] = 40, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.25,
+          ["Lantai Basah"] = 0.3, ["Cloud Cover"] = 0.6, ["Cloud Density"] = 0.5},
+     atm = {C(200, 210, 220), C(190, 200, 215)}},
+    {name = "Horor Gelap",
+     v = {["Time of Day"] = 23, Saturation = -0.5, Contrast = 0.4, Brightness = -0.12, Exposure = -1,
+          ["Tint R"] = 0.8, ["Tint G"] = 0.95, ["Tint B"] = 0.85,
+          ["Fog Density"] = 0.6, ["Fog Haze"] = 5, Bloom = 0.3,
+          ["DOF Far"] = 0.9, ["DOF Focus Dist"] = 25, ["DOF Radius"] = 12,
+          ["Cloud Cover"] = 0.7, ["Cloud Density"] = 0.6},
+     atm = {C(70, 90, 80), C(40, 60, 50)}, stars = 2500},
+    {name = "Hitam Putih (Noir)",
+     v = {Saturation = -1, Contrast = 0.45, Bloom = 0.3, ["Bloom Threshold"] = 1.5, ["Sun Rays"] = 0.1}},
+    {name = "Pastel Anime",
+     v = {["Time of Day"] = 15, Saturation = 0.35, Contrast = -0.1, Brightness = 0.08, Exposure = 0.3,
+          ["Tint R"] = 1, ["Tint G"] = 0.92, ["Tint B"] = 0.97,
+          Bloom = 0.9, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.85, ["Sun Rays"] = 0.2,
+          ["Cloud Cover"] = 0.5, ["Cloud Density"] = 0.4},
+     atm = {C(255, 214, 235), C(240, 190, 225)}, skyId = 8202961731},
+    {name = "Cyberpunk Neon",
+     v = {["Time of Day"] = 0, Saturation = 0.6, Contrast = 0.35,
+          ["Tint R"] = 0.85, ["Tint G"] = 0.75, ["Tint B"] = 1,
+          Bloom = 1.3, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.7,
+          ["Fog Density"] = 0.35, ["Fog Haze"] = 2, ["Lantai Basah"] = 0.6},
+     atm = {C(120, 60, 200), C(90, 40, 160)}, skyId = 97217807432993},
+    {name = "Gurun Terik",
+     v = {["Time of Day"] = 13, Saturation = 0.25, Contrast = 0.2, ["Sun Brightness"] = 3,
+          ["Tint R"] = 1, ["Tint G"] = 0.95, ["Tint B"] = 0.8,
+          Bloom = 0.5, ["Bloom Size"] = 30, ["Bloom Threshold"] = 1.3,
+          ["Sun Rays"] = 0.25, ["Sun Glare"] = 1.5, ["Fog Density"] = 0.15, ["Fog Haze"] = 1.5},
+     atm = {C(240, 210, 160), C(230, 190, 130)}},
+    {name = "Senja Dramatis",
+     v = {["Time of Day"] = 18, Saturation = 0.3, Contrast = 0.3, Exposure = 0.1,
+          ["Tint R"] = 1, ["Tint G"] = 0.85, ["Tint B"] = 0.75,
+          Bloom = 0.8, ["Bloom Size"] = 40, ["Bloom Threshold"] = 1,
+          ["Sun Rays"] = 0.4, ["Rays Spread"] = 0.9, ["Sun Glare"] = 3,
+          ["Fog Density"] = 0.25, ["Fog Haze"] = 2},
+     atm = {C(255, 160, 110), C(220, 110, 80)}, skyId = 3017752195},
+    {name = "Luar Angkasa",
+     v = {["Time of Day"] = 0, Saturation = 0.2, Contrast = 0.3, Brightness = -0.03,
+          ["Tint R"] = 0.9, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 0.9, ["Bloom Size"] = 40, ["Bloom Threshold"] = 0.9},
+     atm = {C(40, 50, 90), C(25, 30, 70)}, skyPack = "Space Sky"},
+    {name = "Malam Nightly",
+     v = {["Time of Day"] = 0, Saturation = 0.1, Contrast = 0.3,
+          ["Tint R"] = 0.85, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 0.8, ["Bloom Size"] = 36, ["Bloom Threshold"] = 1,
+          ["Fog Density"] = 0.2, ["Fog Haze"] = 1.5},
+     atm = {C(70, 90, 140), C(45, 60, 110)}, skyPack = "Nightly"},
+    {name = "Dua Bulan",
+     v = {["Time of Day"] = 0, Saturation = 0.3, Contrast = 0.25,
+          ["Tint R"] = 0.95, ["Tint G"] = 0.9, ["Tint B"] = 1,
+          Bloom = 1, ["Bloom Size"] = 44, ["Bloom Threshold"] = 0.85, ["Fog Density"] = 0.15},
+     atm = {C(120, 90, 170), C(80, 60, 130)}, skyPack = "Second Moon"},
+    {name = "Nebula Galaksi",
+     v = {["Time of Day"] = 0, Saturation = 0.5, Contrast = 0.3,
+          ["Tint R"] = 0.9, ["Tint G"] = 0.8, ["Tint B"] = 1,
+          Bloom = 1.2, ["Bloom Size"] = 48, ["Bloom Threshold"] = 0.8, ["Fog Density"] = 0.1},
+     atm = {C(110, 70, 180), C(70, 40, 140)}, skyPack = "Nebula Galaxy"},
+}
+
+local statusLbl -- diisi saat UI preset dibuat
+
+-- Skybox dari Creator Store: ID aset biasanya berupa Model yang berisi objek Sky,
+-- jadi dimuat lewat GetObjects lalu 6 gambar sisinya dipakai.
+local SKYBOXES = {
+    {"Galaxy Night", 97217807432993},
+    {"Cells Sky", 131695405187978},
+    {"Pink Sky", 8202961731},
+    {"Sunset Skybox", 3017752195},
+}
+local skyCache = {}
+
+-- Baca efek (bloom, atmosfer, dll) yang ikut ada di dalam aset skybox
+local function readFx(pack, inst, seen)
+    local v = pack.fx.values
+    local function note(n) table.insert(pack.fx.names, n) end
+    if inst:IsA("BloomEffect") and not seen.bloom then
+        seen.bloom = true
+        note("Bloom")
+        v["Bloom"], v["Bloom Size"], v["Bloom Threshold"] = inst.Intensity, inst.Size, inst.Threshold
+    elseif inst:IsA("ColorCorrectionEffect") and not seen.cc then
+        seen.cc = true
+        note("ColorCorrection")
+        local t = inst.TintColor
+        v["Saturation"], v["Contrast"], v["Brightness"] = inst.Saturation, inst.Contrast, inst.Brightness
+        v["Tint R"], v["Tint G"], v["Tint B"] = t.R, t.G, t.B
+    elseif inst:IsA("SunRaysEffect") and not seen.rays then
+        seen.rays = true
+        note("SunRays")
+        v["Sun Rays"], v["Rays Spread"] = inst.Intensity, inst.Spread
+    elseif inst:IsA("DepthOfFieldEffect") and not seen.dof then
+        seen.dof = true
+        note("DepthOfField")
+        v["DOF Far"], v["DOF Near"] = inst.FarIntensity, inst.NearIntensity
+        v["DOF Focus Dist"], v["DOF Radius"] = inst.FocusDistance, inst.InFocusRadius
+    elseif inst:IsA("Atmosphere") and not seen.atm then
+        seen.atm = true
+        note("Atmosphere")
+        v["Fog Density"], v["Fog Haze"], v["Fog Offset"], v["Sun Glare"] = inst.Density, inst.Haze, inst.Offset, inst.Glare
+        pack.fx.atm = {Color = inst.Color, Decay = inst.Decay}
+    elseif inst:IsA("Clouds") and not seen.clouds then
+        seen.clouds = true
+        note("Clouds")
+        v["Cloud Cover"], v["Cloud Density"] = inst.Cover, inst.Density
+    end
+end
+
+-- Muat aset skybox: 6 gambar sisi + pengaturan Sky (matahari, bulan, bintang) + efek di dalamnya
+local function loadSkyPack(id)
+    if skyCache[id] then return skyCache[id] end
+
+    -- Coba beberapa cara memuat aset (tergantung dukungan executor)
+    local objs
+    local errs = {}
+    local function try(name, fn)
+        if objs then return end
+        local okk, r = pcall(fn)
+        if okk and typeof(r) == "Instance" then r = {r} end
+        if okk and type(r) == "table" and #r > 0 then
+            objs = r
+        else
+            table.insert(errs, name .. ": " .. (okk and "kosong" or string.sub(tostring(r), 1, 60)))
+        end
+    end
+    try("GetObjects", function() return game:GetObjects("rbxassetid://" .. id) end)
+    try("LoadAsset", function() return game:GetService("InsertService"):LoadAsset(id) end)
+    if not objs then return nil, table.concat(errs, " | ") end
+
+    local pack = {faces = nil, sky = {}, fx = {values = {}, names = {}}}
+    local seen, kinds, foundSky = {}, {}, nil
+    for _, o in ipairs(objs) do
+        local list = {o}
+        for _, d in ipairs(o:GetDescendants()) do table.insert(list, d) end
+        for _, inst in ipairs(list) do
+            if #kinds < 6 then table.insert(kinds, inst.ClassName) end
+            if inst:IsA("Sky") and not foundSky then
+                foundSky = inst
+            else
+                pcall(readFx, pack, inst, seen)
+            end
+        end
+    end
+
+    if foundSky then
+        pack.faces = {}
+        for i, f in ipairs(skyFaces) do pack.faces[i] = foundSky[f] end
+        for _, p in ipairs(SKY_PROPS) do
+            local okp, v = pcall(function() return foundSky[p] end)
+            if okp then pack.sky[p] = v end
+        end
+    end
+    for _, o in ipairs(objs) do pcall(function() o:Destroy() end) end
+
+    if not pack.faces then
+        return nil, "aset termuat tapi tidak ada Sky. Isinya: " .. table.concat(kinds, ", ")
+    end
+    skyCache[id] = pack
+    return pack
+end
+
+local function setSlider(name, v, persist)
+    local sl = byName[name]
+    if not sl then return end
+    pcall(sl[5], v)
+    saved[name] = persist and v or nil
+end
+
+-- Pasang skybox dari aset Creator Store.
+-- withFx: ikut terapkan efek di dalam aset (bloom, atmosfer, dll); keepStars: pakai jumlah bintang dari preset
+local function applySkyId(id, label, withFx, keepStars)
+    if withFx == nil then withFx = skyFxOn end
+    if statusLbl then statusLbl.Text = "Memuat skybox " .. label .. "..." end
+    task.spawn(function()
+        local pack, err = loadSkyPack(id)
+        if not pack then
+            if statusLbl then statusLbl.Text = "Gagal (" .. label .. "): " .. tostring(err) end
+            return
+        end
+        skyFacesCfg = pack.faces
+        skyExtra = pack.sky
+        if not keepStars then skyStars = nil end
+        refreshSky()
+        local fxNote = ""
+        if withFx and #pack.fx.names > 0 then
+            for name, v in pairs(pack.fx.values) do setSlider(name, v, true) end
+            if pack.fx.atm then atmCfg = pack.fx.atm end
+            reapplyExtras()
+            refreshAll()
+            fxNote = " + " .. table.concat(pack.fx.names, ", ")
+        end
+        if statusLbl then statusLbl.Text = "Skybox: " .. label .. fxNote end
+    end)
+end
+
+-- Skybox tetap (6 gambar sisi sudah diketahui, tidak perlu memuat aset)
+local SKY_PACKS = {
+    {name = "Space Sky",
+     faces = {"16262356578", "16262358026", "16262360469", "16262362003", "16262363873", "16262366016"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+    {name = "Nightly",
+     faces = {"16553658937", "16553660713", "16553662144", "16553664042", "16553665766", "16553667750"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+    {name = "Second Moon",
+     faces = {"12173268397", "12173271252", "12173272214", "12173273102", "12173273903", "12173274627"},
+     sun = "6196665106", moon = "6444320592", stars = 3000},
+    {name = "Nebula Galaxy",
+     faces = {"13581437029", "13581439832", "13581447312", "13581443463", "13581452875", "13581450222"},
+     sun = "rbxasset://sky/sun.jpg", moon = "rbxasset://sky/moon.jpg", stars = 3000},
+}
+
+local function toAsset(v)
+    v = tostring(v or "")
+    if string.match(v, "^%d+$") then return "rbxassetid://" .. v end
+    return v
+end
+
+local function applySkyPack(pk, quiet)
+    local faces = {}
+    for i, id in ipairs(pk.faces) do faces[i] = toAsset(id) end
+    skyFacesCfg = faces
+    local extra = {}
+    if pk.sun and pk.sun ~= "" then extra.SunTextureId = toAsset(pk.sun) end
+    if pk.moon and pk.moon ~= "" then extra.MoonTextureId = toAsset(pk.moon) end
+    skyExtra = next(extra) and extra or nil
+    skyStars = pk.stars
+    refreshSky()
+    if not quiet and statusLbl then statusLbl.Text = "Skybox: " .. pk.name end
+end
+
+local function applyPreset(p)
+    for _, sl in ipairs(S) do
+        local name = sl[1]
+        local v = p.v[name]
+        if v ~= nil then
+            setSlider(name, v, true)
+        elseif name == "Time of Day" then
+            saved[name] = nil -- jam tidak diubah, biarkan game yang mengatur
+        else
+            if name ~= "FOV" then
+                local rv = resetValue(name)
+                if rv ~= nil then setSlider(name, rv, false) else saved[name] = nil end
+            end
+        end
+    end
+    if p.atm then
+        atmCfg = {Color = p.atm[1], Decay = p.atm[2]}
+    else
+        atmCfg = nil
+        pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+    end
+    skyStars = p.stars
+    skyFacesCfg = nil
+    skyExtra = nil
+    refreshSky()
+    reapplyExtras()
+    refreshAll()
+    if statusLbl then statusLbl.Text = "Aktif: " .. p.name end
+    if p.skyId then applySkyId(p.skyId, p.name, false, true) end
+    if p.skyPack then
+        for _, pk in ipairs(SKY_PACKS) do
+            if pk.name == p.skyPack then applySkyPack(pk, true) end
+        end
+    end
+end
+
+local function resetAll()
+    needUpdate = true
+    shadowsOverride = nil
+    pcall(function() Lighting.GlobalShadows = origShadows end)
+    for _, sl in ipairs(S) do
+        local name = sl[1]
+        saved[name] = nil
+        local rv = resetValue(name)
+        if rv ~= nil then pcall(sl[5], rv) end
+    end
+    atmCfg = nil
+    pcall(function() atm.Color = origAtm.Color; atm.Decay = origAtm.Decay end)
+    skyStars, skyFacesCfg, skyExtra = nil, nil, nil
+    refreshSky()
+    refreshAll()
+    if statusLbl then statusLbl.Text = "Semua dikembalikan ke awal" end
+end
+
+local function setStatus(t)
+    if statusLbl then statusLbl.Text = t end
+end
+
+-- Hasil tes skybox (diisi oleh UI)
+local logLbl
+local function setLog(t)
+    if logLbl then
+        logLbl.Text = t
+        logLbl.Visible = (t ~= "")
+    end
+end
+
+local function testAllSkies()
+    task.spawn(function()
+        local lines = {}
+        for _, sb in ipairs(SKYBOXES) do
+            setLog(table.concat(lines, "\n") .. (#lines > 0 and "\n" or "") .. "Memeriksa " .. sb[1] .. "...")
+            local pack, err = loadSkyPack(sb[2])
+            if pack then
+                local empty = 0
+                for _, f in ipairs(pack.faces) do
+                    if f == "" then empty = empty + 1 end
+                end
+                local info = "OK  " .. sb[1]
+                if empty > 0 then info = info .. " (" .. empty .. " sisi kosong)" end
+                if #pack.fx.names > 0 then info = info .. " | efek: " .. table.concat(pack.fx.names, ", ") end
+                table.insert(lines, info)
+            else
+                table.insert(lines, "GAGAL  " .. sb[1] .. ": " .. tostring(err))
+            end
+        end
+        setLog(table.concat(lines, "\n"))
+        setStatus("Tes skybox selesai")
+    end)
+end
+
+-- ===== Tahan banting saat ganti map =====
+-- Game sering menghapus/mengganti efek di Lighting saat ganti map. Script ini
+-- membuat ulang efeknya dan menerapkan lagi nilai slider yang sudah kamu atur.
+local function ensureEffects()
+    if not (cc and cc.Parent == Lighting) then cc = get("ColorCorrectionEffect", Lighting) end
+    if not (bloom and bloom.Parent == Lighting) then bloom = get("BloomEffect", Lighting) end
+    if not (rays and rays.Parent == Lighting) then rays = get("SunRaysEffect", Lighting) end
+    if not (atm and atm.Parent == Lighting) then atm = get("Atmosphere", Lighting) end
+    if not (blur and blur.Parent == Lighting) then
+        blur = get("BlurEffect", Lighting)
+        if saved["Blur Size"] == nil and not had.blur then blur.Size = 0 end
+    end
+    local terrain = workspace:FindFirstChildOfClass("Terrain")
+    if terrain and not (clouds and clouds.Parent == terrain) then
+        clouds = get("Clouds", terrain)
+    end
+    if not (dof and dof.Parent == dofTarget()) then
+        local c = workspace.CurrentCamera
+        dof = Lighting:FindFirstChild("TestDOF")
+            or (c and c:FindFirstChild("TestDOF"))
+            or Instance.new("DepthOfFieldEffect")
+        dof.Name = "TestDOF"
+        dof.Parent = dofTarget()
+    end
+    cc.Enabled, bloom.Enabled, rays.Enabled, blur.Enabled = true, true, true, true
+end
+
+local function reapplySaved()
+    for _, s in ipairs(S) do
+        local v = saved[s[1]]
+        if v ~= nil then pcall(s[5], v) end
+    end
+end
+
+local function killDupes()
+    for _, e in ipairs(Lighting:GetChildren()) do
+        if (e:IsA("ColorCorrectionEffect") and e ~= cc)
+        or (e:IsA("BloomEffect") and e ~= bloom)
+        or (e:IsA("SunRaysEffect") and e ~= rays)
+        or (e:IsA("BlurEffect") and e ~= blur) then
+            e.Enabled = false
+        end
+    end
+end
+
+local busy = false
+local function maintain()
+    if busy or not alive then return end
+    busy = true
+    pcall(function()
+        ensureEffects()
+        reapplySaved()
+        reapplyExtras()
+        setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
+        if dofLock then
+            killOtherDOFs()
+            killDupes()
+        end
+    end)
+    busy = false
+end
+
+task.spawn(function()
+    while alive do
+        maintain()
+        task.wait(0.25)
+    end
+end)
+Lighting.ChildRemoved:Connect(function() task.defer(maintain) end)
+Lighting.ChildAdded:Connect(function() task.defer(maintain) end)
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    cam = workspace.CurrentCamera
+    task.defer(maintain)
+end)
+
+-- ===== FREECAM =====
+local fcOn = false
+local rmbDown = false
+local prevBehavior = Enum.MouseBehavior.Default
+local pos, yaw, pitch = Vector3.zero, 0, 0
+local up, down = false, false
+local camSpeed = 0.25 -- bisa diatur lewat slider di tab Kamera
+local lookInput = nil
+local onFreecamUI -- diisi oleh UI
+
+local function setFreecam(on)
+    fcOn = on
+    local char = plr.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    lookInput = nil
+    if on then
+        pos = cam.CFrame.Position
+        prevBehavior = UIS.MouseBehavior
+        pitch, yaw = cam.CFrame:ToOrientation()
+        cam.CameraType = Enum.CameraType.Scriptable
+        if hrp then hrp.Anchored = true end
+    else
+        up, down, rmbDown = false, false, false
+        UIS.MouseBehavior = prevBehavior
+        if hrp then hrp.Anchored = false end
+        local function restore()
+            cam = workspace.CurrentCamera
+            cam.CameraType = Enum.CameraType.Custom
+            if hum then cam.CameraSubject = hum end
+        end
+        restore()
+        task.delay(0.1, function() if not fcOn then restore() end end)
+    end
+    if onFreecamUI then onFreecamUI(on) end
+end
+
+-- Putar kamera di HP: geser jari di area kanan layar (lookInput diisi oleh UI)
+UIS.InputChanged:Connect(function(input)
+    if fcOn and lookInput ~= nil and input == lookInput then
+        yaw = yaw - input.Delta.X * 0.004
+        pitch = math.clamp(pitch - input.Delta.Y * 0.004, -1.5, 1.5)
+    end
+end)
+UIS.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then rmbDown = true end
+end)
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then rmbDown = false end
+    if input == lookInput then lookInput = nil end
+end)
+
+RS.RenderStepped:Connect(function(dt)
+    if not fcOn then return end
+    cam.CameraType = Enum.CameraType.Scriptable
+
+    -- Putar kamera di PC (klik kanan + geser, atau langsung kalau game sudah mengunci mouse)
+    if rmbDown then
+        UIS.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+    else
+        UIS.MouseBehavior = prevBehavior
+    end
+    if rmbDown or prevBehavior ~= Enum.MouseBehavior.Default then
+        local d = UIS:GetMouseDelta()
+        yaw = yaw - d.X * 0.004
+        pitch = math.clamp(pitch - d.Y * 0.004, -1.5, 1.5)
+    end
+
+    local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+    local move = hum and hum.MoveDirection or Vector3.zero
+    local v = (up or UIS:IsKeyDown(Enum.KeyCode.E)) and 1 or 0
+    v = v - ((down or UIS:IsKeyDown(Enum.KeyCode.Q)) and 1 or 0)
+    local fast = UIS:IsKeyDown(Enum.KeyCode.LeftShift) and 3 or 1
+    pos = pos + (move + Vector3.new(0, v, 0)) * 50 * camSpeed * fast * dt
+    cam.CFrame = CFrame.new(pos) * CFrame.fromOrientation(pitch, yaw, 0)
+end)
+
+-- ===== CLONE AVATAR (hanya terlihat di layarmu) =====
+-- Cara kerja: membuat model avatar sumber, menyembunyikan karakter asli target di layarmu,
+-- lalu model itu mengikuti posisi dan gerakan karakter target setiap frame.
+local avatarConns = {}
+local swaps = {}          -- [Player] = {clone, pairs, hidden, rhrp, offsetY, addConn}
+local avatarAuto = true   -- pasang ulang saat target respawn
+local avatarMethod = "auto" -- "auto", "direct" (ganti langsung), "clone" (salinan yang mengikuti)
+
+local function short(x) return string.sub(tostring(x), 1, 70) end
+
+-- ===== Metode "Ganti langsung" (terinspirasi script video: ApplyDescriptionClientServer) =====
+local directState = {}   -- [Player] = {desc, origDesc, origSig, snap}
+local OUTFIT_CLASSES = {"Accessory", "Hat", "Shirt", "Pants", "ShirtGraphic", "BodyColors", "CharacterMesh"}
+
+local function isOutfitPiece(c)
+    for _, cls in ipairs(OUTFIT_CLASSES) do
+        if c:IsA(cls) then return true end
+    end
+    return false
+end
+
+-- Tanda tangan outfit untuk memastikan perubahan benar-benar terjadi
+local function outfitSig(char)
+    local parts = {}
+    for _, c in ipairs(char:GetChildren()) do
+        if c:IsA("Shirt") then
+            table.insert(parts, "S:" .. tostring(c.ShirtTemplate))
+        elseif c:IsA("Pants") then
+            table.insert(parts, "P:" .. tostring(c.PantsTemplate))
+        elseif c:IsA("ShirtGraphic") then
+            table.insert(parts, "G:" .. tostring(c.Graphic))
+        elseif c:IsA("Accessory") or c:IsA("Hat") then
+            table.insert(parts, "A:" .. c.Name)
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+local function wipeOutfit(char)
+    for _, c in ipairs(char:GetChildren()) do
+        if isOutfitPiece(c) then c:Destroy() end
+    end
+end
+
+-- Terapkan HumanoidDescription lewat API Roblox (coba ClientServer dulu, lalu ApplyDescription biasa)
+local function applyDescViaApi(hum, desc)
+    if hum.ApplyDescriptionClientServer then
+        local ok1, e1 = pcall(function() hum:ApplyDescriptionClientServer(desc) end)
+        if ok1 then return true, "ApplyDescriptionClientServer" end
+        local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
+        if ok2 then return true, "ApplyDescription" end
+        return false, "ClientServer: " .. short(e1) .. " | ApplyDescription: " .. short(e2)
+    else
+        local ok2, e2 = pcall(function() hum:ApplyDescription(desc) end)
+        if ok2 then return true, "ApplyDescription" end
+        return false, "ApplyDescription: " .. short(e2)
+    end
+end
+
+local function applyBodyColors(char, desc)
+    local bc = char:FindFirstChildOfClass("BodyColors")
+    if not bc then
+        bc = Instance.new("BodyColors")
+        bc.Parent = char
+    end
+    pcall(function()
+        bc.HeadColor3 = desc.HeadColor
+        bc.TorsoColor3 = desc.TorsoColor
+        bc.LeftArmColor3 = desc.LeftArmColor
+        bc.RightArmColor3 = desc.RightArmColor
+        bc.LeftLegColor3 = desc.LeftLegColor
+        bc.RightLegColor3 = desc.RightLegColor
+    end)
+end
+
+local function restoreSnapshot(char, hum, st)
+    wipeOutfit(char)
+    for _, cl in ipairs(st.snap or {}) do
+        local c2 = cl:Clone()
+        if c2:IsA("Accessory") or c2:IsA("Hat") then
+            pcall(function() hum:AddAccessory(c2) end)
+        else
+            pcall(function() c2.Parent = char end)
+        end
+    end
+end
+
+-- Mengembalikan (berhasil?, cara / alasan gagal)
+local function applyDirect(target, kind, value)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return false, "karakter target belum ada" end
+
+    -- Ambil deskripsi sumber: pemain di server = tampilan live-nya, selain itu dari akun
+    local desc, derr
+    if kind == "player" then
+        local sh = value.Character and value.Character:FindFirstChildOfClass("Humanoid")
+        if sh then
+            local okd, d = pcall(function() return sh:GetAppliedDescription() end)
+            if okd and d then desc = d end
+        end
+        if not desc then derr = "tidak bisa membaca tampilan pemain sumber" end
+    else
+        local okd, d = pcall(function() return Players:GetHumanoidDescriptionFromUserId(value) end)
+        if okd and d then desc = d else derr = "data avatar: " .. short(d) end
+    end
+    if not desc then return false, derr end
+
+    -- Simpan kondisi awal (sekali) supaya bisa dikembalikan
+    local st = directState[target]
+    if not st then
+        st = {snap = {}, origSig = outfitSig(char)}
+        pcall(function() st.origDesc = hum:GetAppliedDescription() end)
+        for _, c in ipairs(char:GetChildren()) do
+            if isOutfitPiece(c) then
+                local okc, cl = pcall(function() return c:Clone() end)
+                if okc and cl then table.insert(st.snap, cl) end
+            end
+        end
+        directState[target] = st
+    end
+    st.desc = desc
+
+    wipeOutfit(char)
+    local oka, how = applyDescViaApi(hum, desc)
+    if not oka then
+        restoreSnapshot(char, hum, st)
+        directState[target] = nil
+        return false, how
+    end
+
+    -- Tunggu sebentar jika aset pakaian/aksesori sedang dimuat
+    local expectsOutfit = (desc.Shirt and desc.Shirt ~= 0)
+        or (desc.Pants and desc.Pants ~= 0)
+        or (desc.GraphicTShirt and desc.GraphicTShirt ~= 0)
+        or (desc.GetAccessories and #desc:GetAccessories(true) > 0)
+    if expectsOutfit then
+        local deadline = os.clock() + 5
+        while outfitSig(char) == "" and os.clock() < deadline do
+            task.wait(0.2)
+        end
+    end
+    applyBodyColors(char, desc)
+    return true, how
+end
+
+local function restoreDirect(target)
+    local st = directState[target]
+    if not st then return false end
+    directState[target] = nil
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return true end
+    wipeOutfit(char)
+    local okk = false
+    if st.origDesc then
+        okk = applyDescViaApi(hum, st.origDesc)
+        if okk then applyBodyColors(char, st.origDesc) end
+    end
+    if not okk or outfitSig(char) == "" then restoreSnapshot(char, hum, st) end
+    return true
+end
+
+local function resolveUserId(text)
+    text = string.match(text or "", "^%s*(.-)%s*$")
+    text = (string.gsub(text, "^@", ""))
+    if text == "" then return nil, "Isi username atau User ID dulu" end
+    local fromUrl = string.match(text, "/users/(%d+)")
+    if fromUrl then return tonumber(fromUrl) end
+    if string.match(text, "^%d+$") then return tonumber(text) end
+    local okk, id = pcall(function() return Players:GetUserIdFromNameAsync(text) end)
+    if okk and id then return id end
+    return nil, "Username tidak ditemukan"
+end
+
+-- Model avatar dari pemain yang ada di server (salinan persis karakternya)
+local function modelFromPlayer(src)
+    local ch = src.Character
+    if not ch then return nil, "pemain sumber belum punya karakter" end
+    pcall(function() ch.Archivable = true end)
+    local okc, c = pcall(function() return ch:Clone() end)
+    if not okc or not c then return nil, "gagal menyalin karakter (dilindungi game)" end
+    return c
+end
+
+-- Model avatar dari akun mana pun di Roblox (tidak perlu ada di server)
+local function modelFromUserId(userId, rigType, log)
+    local okd, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
+    if okd and desc then
+        local okm, m = pcall(function() return Players:CreateHumanoidModelFromDescription(desc, rigType) end)
+        if okm and m then return m end
+        table.insert(log, "Model dari deskripsi: " .. short(m))
+    else
+        table.insert(log, "Data avatar: " .. short(desc))
+    end
+    local okm2, m2 = pcall(function() return Players:CreateHumanoidModelFromUserId(userId) end)
+    if okm2 and m2 then return m2 end
+    table.insert(log, "Model dari User ID: " .. short(m2))
+    return nil
+end
+
+-- Siapkan model supaya hanya jadi "kulit": tanpa script/tabrakan, Humanoid tetap ada agar pakaian & warna kulit tetap tampil
+local function prepareClone(model)
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") or d:IsA("ForceField") or d:IsA("Sound") or d:IsA("BillboardGui") then
+            d:Destroy()
+        end
+    end
+    for _, t in ipairs(model:GetChildren()) do
+        if t:IsA("Tool") then t:Destroy() end
+    end
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil, "model avatar tidak punya HumanoidRootPart" end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local hip = hum and hum.HipHeight or 0
+    local rig = hum and hum.RigType
+    if hum then
+        local anim = hum:FindFirstChildOfClass("Animator")
+        if anim then anim:Destroy() end
+        pcall(function()
+            hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+            hum.PlatformStand = true
+        end)
+    end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.Anchored = (d == hrp)
+            d.CanCollide = false
+            d.CanTouch = false
+            d.CanQuery = false
+            d.Massless = true
+        end
+    end
+    model.Name = "VSClone"
+    return {model = model, hrp = hrp, rootH = hip + hrp.Size.Y / 2, rig = rig}
+end
+
+local function unhideReal(sw)
+    for inst, old in pairs(sw.hidden or {}) do
+        pcall(function()
+            if inst.Parent then
+                if inst:IsA("BasePart") then
+                    inst.Transparency = old.t
+                    inst.LocalTransparencyModifier = old.ltm
+                elseif inst:IsA("Decal") or inst:IsA("Texture") then
+                    inst.Transparency = old
+                else
+                    inst.Enabled = old
+                end
+            end
+        end)
+    end
+    sw.hidden = {}
+    sw.parts, sw.decals, sw.emitters = {}, {}, {}
+    if sw.addConn then
+        pcall(function() sw.addConn:Disconnect() end)
+        sw.addConn = nil
+    end
+end
+
+-- Hubungkan model avatar ke karakter target saat ini
+local function linkSwap(target, sw)
+    local char = target.Character
+    local rhum = char and char:FindFirstChildOfClass("Humanoid")
+    local rhrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not (char and rhum and rhrp) then return false, "karakter target belum ada" end
+
+    unhideReal(sw)
+    sw.rhrp = rhrp
+    sw.offsetY = sw.clone.rootH - (rhum.HipHeight + rhrp.Size.Y / 2)
+
+    -- pasangkan sendi (Motor6D) berdasarkan nama supaya animasi ikut
+    local cmap = {}
+    for _, m in ipairs(sw.clone.model:GetDescendants()) do
+        if m:IsA("Motor6D") then cmap[m.Name] = m end
+    end
+    sw.pairs = {}
+    for _, m in ipairs(char:GetDescendants()) do
+        if m:IsA("Motor6D") and cmap[m.Name] then
+            table.insert(sw.pairs, {m, cmap[m.Name]})
+        end
+    end
+
+    -- sembunyikan karakter asli (termasuk wajah/Decal dan LocalTransparencyModifier) di layarmu
+    sw.parts, sw.decals, sw.emitters = {}, {}, {}
+    local function hide(d)
+        if d == rhrp then return end
+        pcall(function()
+            if d:IsA("BasePart") then
+                if sw.hidden[d] == nil then
+                    sw.hidden[d] = {t = d.Transparency, ltm = d.LocalTransparencyModifier}
+                end
+                d.Transparency = 1
+                d.LocalTransparencyModifier = 1
+                table.insert(sw.parts, d)
+            elseif d:IsA("Decal") or d:IsA("Texture") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Transparency end
+                d.Transparency = 1
+                table.insert(sw.decals, d)
+            elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+                or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Highlight") then
+                if sw.hidden[d] == nil then sw.hidden[d] = d.Enabled end
+                d.Enabled = false
+                table.insert(sw.emitters, d)
+            end
+        end)
+    end
+    for _, d in ipairs(char:GetDescendants()) do hide(d) end
+    sw.addConn = char.DescendantAdded:Connect(hide)
+    return true
+end
+
+local function stopSwap(target)
+    local sw = swaps[target]
+    if not sw then return false end
+    swaps[target] = nil
+    unhideReal(sw)
+    pcall(function() sw.clone.model:Destroy() end)
+    return true
+end
+
+-- Jalankan setelah animasi/kamera Roblox selesai per frame agar posisi clone tidak telat 1 frame (tumpang tindih)
+pcall(function() RS:UnbindFromRenderStep("VS_AvatarClone") end)
+RS:BindToRenderStep("VS_AvatarClone", Enum.RenderPriority.Last.Value, function()
+    if not alive then return end
+    for _, sw in pairs(swaps) do
+        local rhrp = sw.rhrp
+        if rhrp and rhrp.Parent and sw.clone.model.Parent then
+            sw.clone.hrp.CFrame = rhrp.CFrame * CFrame.new(0, sw.offsetY or 0, 0)
+            for _, pr in ipairs(sw.pairs or {}) do
+                local rm, cm = pr[1], pr[2]
+                if rm.Parent and cm.Parent then cm.Transform = rm.Transform end
+            end
+            -- Tahan karakter asli tetap tersembunyi walau game atau Roblox mengembalikan transparansinya
+            for _, p in ipairs(sw.parts or {}) do
+                if p.Parent then
+                    if p.Transparency ~= 1 then p.Transparency = 1 end
+                    if p.LocalTransparencyModifier ~= 1 then p.LocalTransparencyModifier = 1 end
+                end
+            end
+            for _, d in ipairs(sw.decals or {}) do
+                if d.Parent and d.Transparency ~= 1 then d.Transparency = 1 end
+            end
+            for _, e in ipairs(sw.emitters or {}) do
+                if e.Parent and e.Enabled then e.Enabled = false end
+            end
+        end
+    end
+end)
+
+-- Kembalikan (berhasil?, keterangan)
+local function applySwap(target, kind, value)
+    local char = target.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (char and hum) then return false, "karakter target belum ada" end
+
+    local log, model, label = {}, nil, nil
+    if kind == "player" then
+        local m, err = modelFromPlayer(value)
+        if not m then return false, err end
+        model, label = m, value.Name
+    else
+        model = modelFromUserId(value, hum.RigType, log)
+        if not model then return false, table.concat(log, " | ") end
+        label = "ID " .. tostring(value)
+    end
+
+    stopSwap(target)
+    local prep, err = prepareClone(model)
+    if not prep then
+        pcall(function() model:Destroy() end)
+        return false, err
+    end
+    prep.model.Parent = workspace
+    local sw = {clone = prep, pairs = {}, hidden = {}}
+    swaps[target] = sw
+    local okl, lerr = linkSwap(target, sw)
+    if not okl then
+        stopSwap(target)
+        return false, lerr
+    end
+    local note = ""
+    if prep.rig and prep.rig ~= hum.RigType then
+        note = " (tipe rig berbeda, gerakan bisa kurang pas)"
+    end
+    return true, label .. note .. " | " .. #sw.parts .. " bagian asli disembunyikan"
+end
+
+-- Pilih metode sesuai pengaturan: langsung, salinan, atau otomatis (langsung dulu, lalu salinan)
+local function applyAvatar(target, kind, value)
+    local log = {}
+    if avatarMethod ~= "clone" then
+        stopSwap(target)
+        local okd, info = applyDirect(target, kind, value)
+        if okd then
+            return true, "langsung: " .. tostring(info)
+        end
+        table.insert(log, "Langsung: " .. tostring(info))
+        if avatarMethod == "direct" then return false, table.concat(log, " | ") end
+    end
+    restoreDirect(target)
+    local oks, info = applySwap(target, kind, value)
+    if oks then return true, "salinan: " .. tostring(info) end
+    table.insert(log, "Salinan: " .. tostring(info))
+    return false, table.concat(log, " | ")
+end
+
+-- Pasang ulang otomatis saat target respawn, dan bersihkan kalau pemain keluar
+local function watchPlayer(p)
+    table.insert(avatarConns, p.CharacterAdded:Connect(function(char)
+        local sw = swaps[p]
+        local ds = directState[p]
+        if not alive or not (sw or ds) then return end
+        if not avatarAuto then
+            stopSwap(p)
+            directState[p] = nil
+            return
+        end
+        task.spawn(function()
+            char:WaitForChild("Humanoid", 10)
+            char:WaitForChild("HumanoidRootPart", 10)
+            task.wait(0.65)
+            local curSw = swaps[p]
+            if alive and curSw then linkSwap(p, curSw) end
+            local curDs = directState[p]
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if alive and curDs and curDs.desc and hum then
+                wipeOutfit(char)
+                local oka = applyDescViaApi(hum, curDs.desc)
+                if oka then applyBodyColors(char, curDs.desc) end
+            end
+        end)
+    end))
+end
+for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
+table.insert(avatarConns, Players.PlayerAdded:Connect(watchPlayer))
+table.insert(avatarConns, Players.PlayerRemoving:Connect(function(p) stopSwap(p); directState[p] = nil end))
+
+-- ===== UI =====
+local sg = Instance.new("ScreenGui")
+sg.Name = "VisualShaderUI"
+sg.ResetOnSpawn = false
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+do
+    local holder
+    local okh = pcall(function() holder = (gethui and gethui()) or game:GetService("CoreGui") end)
+    if not okh or not holder then holder = plr:WaitForChild("PlayerGui") end
+    sg.Parent = holder
+end
+
+-- Warna & font
+local C_BG     = Color3.fromRGB(20, 21, 26)
+local C_SURF   = Color3.fromRGB(30, 31, 38)
+local C_SURF2  = Color3.fromRGB(43, 45, 55)
+local C_TRACK  = Color3.fromRGB(58, 60, 72)
+local C_LINE   = Color3.fromRGB(62, 64, 78)
+local C_TEXT   = Color3.fromRGB(235, 236, 242)
+local C_MUTED  = Color3.fromRGB(145, 148, 164)
+local C_ACCENT = Color3.fromRGB(64, 148, 255)
+local C_DANGER = Color3.fromRGB(176, 62, 62)
+local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
+
+local orders = setmetatable({}, {__mode = "k"})
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then
+        if o:IsA("GuiObject") then
+            orders[parent] = (orders[parent] or 0) + 1
+            o.LayoutOrder = orders[parent]
+        end
+        o.Parent = parent
+    end
+    return o
+end
+local function corner(o, r) return new("UICorner", {CornerRadius = UDim.new(0, r or 6)}, o) end
+local function stroke(o, col) return new("UIStroke", {Color = col or C_LINE, Thickness = 1}, o) end
+
+-- Komponen
+local function mkHeader(parent, text)
+    return new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = text,
+        TextColor3 = C_MUTED, TextSize = 11, Font = FONT_B,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
+    }, parent)
+end
+
+local function mkNote(parent, text)
+    return new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        Text = text, TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, parent)
+end
+
+local function mkButton(parent, text, cb, kind)
+    local col = (kind == "primary" and C_ACCENT) or (kind == "danger" and C_DANGER) or C_SURF2
+    local b = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = col, Text = text,
+        TextColor3 = C_TEXT, TextSize = 12, Font = FONT_B, TextWrapped = true,
+    }, parent)
+    corner(b, 6)
+    b.MouseButton1Click:Connect(cb)
+    return b
+end
+
+local function mkGrid(parent, cols)
+    local g = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, parent)
+    new("UIGridLayout", {
+        CellSize = UDim2.new(1 / cols, -(6 * (cols - 1)) / cols, 0, 30),
+        CellPadding = UDim2.fromOffset(6, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, g)
+    return g
+end
+
+local function mkToggle(parent, text, init, cb)
+    local row = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", AutoButtonColor = false,
+    }, parent)
+    corner(row, 6)
+    new("TextLabel", {
+        Size = UDim2.new(1, -62, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
+        Text = text, TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local sw = new("Frame", {
+        Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -44, 0.5, -9), BorderSizePixel = 0,
+    }, row)
+    corner(sw, 9)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, sw)
+    corner(knob, 7)
+    local state = init and true or false
+    local function render()
+        sw.BackgroundColor3 = state and C_ACCENT or C_TRACK
+        knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+    end
+    render()
+    row.MouseButton1Click:Connect(function()
+        state = not state
+        render()
+        cb(state)
+    end)
+    return function(v) state = v and true or false; render() end
+end
+
+local function mkPage(content)
+    local p = new("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = C_TRACK,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false,
+    }, content)
+    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, p)
+    new("UIPadding", {
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 12),
+        PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
+    }, p)
+    return p
+end
+
+local function mkBox(parent, placeholder)
+    local b = new("TextBox", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C_SURF2, Text = "", PlaceholderText = placeholder,
+        PlaceholderColor3 = C_MUTED, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
+        ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+    }, parent)
+    corner(b, 6)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
+    return b
+end
+
+-- Nama tampilan slider
+local DISPLAY = {
+    Saturation = "Saturasi", Contrast = "Kontras", Brightness = "Kecerahan",
+    ["Tint R"] = "Tint merah", ["Tint G"] = "Tint hijau", ["Tint B"] = "Tint biru",
+    ["Time of Day"] = "Jam (waktu)", ["Sun Brightness"] = "Kecerahan matahari", Exposure = "Eksposur",
+    ["Sun Glare"] = "Kilau matahari", ["Sun Rays"] = "Sinar matahari", ["Rays Spread"] = "Sebaran sinar",
+    Bloom = "Bloom (glow)", ["Bloom Size"] = "Ukuran bloom", ["Bloom Threshold"] = "Ambang bloom",
+    ["DOF Far"] = "Blur jauh", ["DOF Near"] = "Blur dekat",
+    ["DOF Focus Dist"] = "Jarak fokus", ["DOF Radius"] = "Radius fokus",
+    ["Fog Density"] = "Kepadatan kabut", ["Fog Haze"] = "Haze", ["Fog Offset"] = "Jarak awal kabut",
+    ["Cloud Cover"] = "Cakupan awan", ["Cloud Density"] = "Kepadatan awan",
+    ["Lantai Basah"] = "Intensitas lantai basah", ["Tekstur Dipertahankan"] = "Tekstur asli dipertahankan",
+}
+
+for k, v in pairs(EXTRA_DISPLAY) do DISPLAY[k] = v end
+
+local function fmt(v)
+    local a = math.abs(v)
+    if a >= 100 then return string.format("%.0f", v) end
+    if a >= 10 then return string.format("%.1f", v) end
+    return string.format("%.2f", v)
+end
+
+-- Slider (satu handler global untuk semua slider)
+local swatchUpdaters = {}
+local activeDrag = nil
+local function mkSlider(page, sl)
+    local name, min, max, getv, setv = sl[1], sl[2], sl[3], sl[4], sl[5]
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1}, page)
+    new("TextLabel", {
+        Size = UDim2.new(0.72, 0, 0, 16), BackgroundTransparency = 1, Text = DISPLAY[name] or name,
+        TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local val = new("TextLabel", {
+        Size = UDim2.new(0.28, 0, 0, 16), Position = UDim2.new(0.72, 0, 0, 0), BackgroundTransparency = 1,
+        TextColor3 = C_MUTED, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Right,
+    }, row)
+    local hit = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 22), Position = UDim2.new(0, 0, 0, 18),
+        BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+    }, row)
+    local track = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 6), Position = UDim2.new(0, 0, 0.5, -3),
+        BackgroundColor3 = C_TRACK, BorderSizePixel = 0,
+    }, hit)
+    corner(track, 3)
+    local fill = new("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C_ACCENT, BorderSizePixel = 0}, track)
+    corner(fill, 3)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, track)
+    corner(knob, 7)
+
+    local function draw(alpha, shown)
+        alpha = math.clamp(alpha, 0, 1)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+        val.Text = fmt(shown)
+    end
+    local function refresh()
+        local okv, cur = pcall(getv)
+        if okv and type(cur) == "number" then draw((cur - min) / (max - min), cur) end
+    end
+    refresh()
+    table.insert(refreshers, refresh)
+
+    local function fromInput(input)
+        local alpha = math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local v = min + (max - min) * alpha
+        setv(v)
+        saved[name] = v
+        draw(alpha, v)
+        for _, f in ipairs(swatchUpdaters) do pcall(f) end
+    end
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            activeDrag = {input = input, page = page, fn = fromInput}
+            page.ScrollingEnabled = false
+            fromInput(input)
+        end
+    end)
+end
+
+-- Jendela utama
+local vp = cam.ViewportSize
+local W = math.clamp(vp.X - 24, 270, 330)
+local H = math.clamp(vp.Y - 100, 250, 390)
+local win = new("Frame", {
+    Size = UDim2.fromOffset(W, H), Position = UDim2.fromOffset(12, 54),
+    BackgroundColor3 = C_BG, BorderSizePixel = 0, ClipsDescendants = true,
+}, sg)
+corner(win, 10)
+stroke(win)
+
+local header = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundColor3 = C_SURF, BorderSizePixel = 0}, win)
+local titleBar = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Active = true}, header)
+new("TextLabel", {
+    Size = UDim2.new(1, -50, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1,
+    Text = "Visual Shader", TextColor3 = C_TEXT, TextSize = 13, Font = FONT_B,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, titleBar)
+local minBtn = new("TextButton", {
+    Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -36, 0, 5), BackgroundColor3 = C_SURF2,
+    Text = "–", TextColor3 = C_TEXT, TextSize = 14, Font = FONT_B,
+}, titleBar)
+corner(minBtn, 6)
+
+local tabRow = new("Frame", {Size = UDim2.new(1, 0, 0, 28), Position = UDim2.new(0, 0, 0, 32), BackgroundTransparency = 1}, header)
+local content = new("Frame", {
+    Size = UDim2.new(1, 0, 1, -84), Position = UDim2.new(0, 0, 0, 62), BackgroundTransparency = 1, ClipsDescendants = true,
+}, win)
+statusLbl = new("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 20), Position = UDim2.new(0, 10, 1, -22), BackgroundTransparency = 1,
+    Text = "Siap", TextColor3 = Color3.fromRGB(150, 200, 255), TextSize = 11, Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+}, win)
+
+local pages, tabBtns, tabBars = {}, {}, {}
+local function showTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabBtns) do
+        b.TextColor3 = (n == name) and C_TEXT or C_MUTED
+        tabBars[n].Visible = (n == name)
+    end
+end
+local TABS = {"Visual", "Cahaya", "Preset", "Skybox", "Kamera", "Avatar"}
+for i, name in ipairs(TABS) do
+    pages[name] = mkPage(content)
+    local b = new("TextButton", {
+        Size = UDim2.new(1 / #TABS, 0, 1, 0), Position = UDim2.new((i - 1) / #TABS, 0, 0, 0),
+        BackgroundTransparency = 1, Text = name, TextSize = 11, Font = FONT_B, TextColor3 = C_MUTED,
+    }, tabRow)
+    tabBtns[name] = b
+    tabBars[name] = new("Frame", {
+        Size = UDim2.new(0.5, 0, 0, 2), Position = UDim2.new(0.25, 0, 1, -2),
+        BackgroundColor3 = C_ACCENT, BorderSizePixel = 0, Visible = false,
+    }, b)
+    b.MouseButton1Click:Connect(function() showTab(name) end)
+end
+
+local collapsed = false
+minBtn.MouseButton1Click:Connect(function()
+    collapsed = not collapsed
+    win.Size = UDim2.fromOffset(W, collapsed and 32 or H)
+    tabRow.Visible, content.Visible, statusLbl.Visible = not collapsed, not collapsed, not collapsed
+    header.Size = UDim2.new(1, 0, 0, collapsed and 32 or 60)
+    minBtn.Text = collapsed and "+" or "–"
+end)
+
+-- Tombol buka/tutup jendela
+local toggleBtn = new("TextButton", {
+    Size = UDim2.fromOffset(36, 36), Position = UDim2.fromOffset(12, 10), BackgroundColor3 = C_SURF,
+    Text = "VS", TextColor3 = C_ACCENT, TextSize = 13, Font = FONT_B,
+}, sg)
+corner(toggleBtn, 18)
+stroke(toggleBtn)
+toggleBtn.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
+UIS.InputBegan:Connect(function(input, gpe)
+    if alive and not gpe and input.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
+end)
+
+-- Geser jendela lewat bilah judul + handler global slider
+local winDrag = nil
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        winDrag = {input = input, start = input.Position, pos = win.Position}
+    end
+end)
+UIS.InputChanged:Connect(function(input)
+    if not alive then return end
+    local function matches(d)
+        return input == d.input
+            or (input.UserInputType == Enum.UserInputType.MouseMovement
+                and d.input.UserInputType == Enum.UserInputType.MouseButton1)
+    end
+    if activeDrag and matches(activeDrag) then activeDrag.fn(input) end
+    if winDrag and matches(winDrag) then
+        local d = input.Position - winDrag.start
+        win.Position = UDim2.new(winDrag.pos.X.Scale, winDrag.pos.X.Offset + d.X,
+                                 winDrag.pos.Y.Scale, winDrag.pos.Y.Offset + d.Y)
+    end
+end)
+UIS.InputEnded:Connect(function(input)
+    local function ends(d)
+        return input == d.input
+            or (input.UserInputType == Enum.UserInputType.MouseButton1
+                and d.input.UserInputType == Enum.UserInputType.MouseButton1)
+    end
+    if activeDrag and ends(activeDrag) then
+        activeDrag.page.ScrollingEnabled = true
+        activeDrag = nil
+    end
+    if winDrag and ends(winDrag) then winDrag = nil end
+end)
+
+-- ===== Tab Visual =====
+local vpage = pages["Visual"]
+local SECTIONS = {
+    {"Warna", {"Saturation", "Contrast", "Brightness", "Tint R", "Tint G", "Tint B"}},
+    {"Matahari dan cahaya", {"Time of Day", "Sun Brightness", "Exposure", "Sun Glare", "Sun Rays",
+                             "Rays Spread", "Bloom", "Bloom Size", "Bloom Threshold"}},
+    {"Fokus (DOF)", {"DOF Far", "DOF Near", "DOF Focus Dist", "DOF Radius"}, function(p)
+        local g = mkGrid(p, 2)
+        mkButton(g, "Tes blur maksimal", function()
+            setDOF(1, 1, 0, 0)
+            refreshAll()
+            setStatus("DOF diatur ke blur maksimal")
+        end)
+        mkButton(g, "Reset DOF", function()
+            setDOF(DOF_DEF.far, DOF_DEF.near, DOF_DEF.focus, DOF_DEF.radius)
+            refreshAll()
+        end)
+        mkToggle(p, "Kunci DOF (lawan reset dari game)", dofLock, function(v) dofLock = v end)
+        mkToggle(p, "Pasang DOF di Camera", dofParentMode == "Camera", function(v)
+            dofParentMode = v and "Camera" or "Lighting"
+            dof.Parent = dofTarget()
+            setDOF(dofVals.far, dofVals.near, dofVals.focus, dofVals.radius)
+        end)
+    end},
+    {"Kabut dan awan", {"Fog Density", "Fog Haze", "Fog Offset", "Cloud Cover", "Cloud Density"}},
+    {"Lantai basah", {"Lantai Basah", "Tekstur Dipertahankan"}, function(p)
+        mkToggle(p, "Material kilap", wetMat, function(v) wetMat = v; needUpdate = true end)
+        mkToggle(p, "Semua part (bukan hanya lantai)", wetAll, function(v) wetAll = v; needRescan = true end)
+        mkNote(p, "Tekstur asli: 100% = garis/tekstur part tidak diubah, makin kecil makin pudar sehingga pantulan makin terlihat. Kalau garis berasal dari material part (bukan objek Texture), matikan Material kilap.")
+        mkButton(p, "Pulihkan lantai sekarang", function()
+            setWet(0)
+            saved["Lantai Basah"] = nil
+            needRescan = true
+            refreshAll()
+            setStatus("Lantai dipulihkan")
+        end)
+    end},
+}
+for _, sec in ipairs(SECTIONS) do
+    mkHeader(vpage, sec[1])
+    for _, nm in ipairs(sec[2]) do
+        if byName[nm] then mkSlider(vpage, byName[nm]) end
+    end
+    if sec[3] then sec[3](vpage) end
+end
+mkHeader(vpage, "Lainnya")
+mkButton(vpage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Cahaya =====
+local cpage = pages["Cahaya"]
+local function mkColorGroup(page, title, prefix, getColor)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1}, page)
+    new("TextLabel", {
+        Size = UDim2.new(1, -34, 1, 0), BackgroundTransparency = 1, Text = title, TextColor3 = C_TEXT,
+        TextSize = 12, Font = FONT_B, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local sw = new("Frame", {Size = UDim2.fromOffset(24, 18), Position = UDim2.new(1, -26, 0.5, -9), BorderSizePixel = 0}, row)
+    corner(sw, 4)
+    stroke(sw)
+    local function upd()
+        local okc, c = pcall(getColor)
+        if okc and typeof(c) == "Color3" then sw.BackgroundColor3 = c end
+    end
+    upd()
+    table.insert(swatchUpdaters, upd)
+    table.insert(refreshers, upd)
+    for _, ch in ipairs({"R", "G", "B"}) do
+        mkSlider(page, byName[prefix .. " " .. ch])
+    end
+end
+local function mkSliders(page, names)
+    for _, nm in ipairs(names) do
+        if byName[nm] then mkSlider(page, byName[nm]) end
+    end
+end
+
+mkHeader(cpage, "Cahaya dan bayangan")
+mkColorGroup(cpage, "Ambient (area teduh dan bayangan)", "Ambient", function() return Lighting.Ambient end)
+mkColorGroup(cpage, "Outdoor ambient (area luar ruangan)", "Outdoor", function() return Lighting.OutdoorAmbient end)
+mkColorGroup(cpage, "Warna cahaya matahari", "Shift Atas", function() return Lighting.ColorShift_Top end)
+mkColorGroup(cpage, "Warna cahaya pantulan", "Shift Bawah", function() return Lighting.ColorShift_Bottom end)
+mkSliders(cpage, {"Env Diffuse", "Env Specular", "Shadow Softness", "Latitude"})
+mkToggle(cpage, "Bayangan global", Lighting.GlobalShadows, function(v)
+    shadowsOverride = v
+    Lighting.GlobalShadows = v
+end)
+mkNote(cpage, "Cahaya lingkungan, pantulan, dan kelembutan bayangan paling terasa kalau game memakai pencahayaan Future.")
+
+mkHeader(cpage, "Atmosfer")
+mkColorGroup(cpage, "Warna atmosfer", "Warna Atmosfer", function() return atm.Color end)
+mkColorGroup(cpage, "Warna horizon (decay)", "Decay", function() return atm.Decay end)
+
+mkHeader(cpage, "Kabut klasik")
+mkColorGroup(cpage, "Warna kabut", "Fog Warna", function() return Lighting.FogColor end)
+mkSliders(cpage, {"Fog Start", "Fog End"})
+mkNote(cpage, "Kabut klasik baru terlihat kalau Kepadatan kabut (tab Visual) bernilai 0.")
+
+mkHeader(cpage, "Efek layar")
+mkSliders(cpage, {"Blur Size", "FOV"})
+
+mkHeader(cpage, "Awan")
+mkColorGroup(cpage, "Warna awan", "Warna Awan", function() return clouds.Color end)
+
+mkHeader(cpage, "Air (Terrain)")
+mkSliders(cpage, {"Air Reflectance", "Air Transparency", "Air Wave Size", "Air Wave Speed"})
+mkColorGroup(cpage, "Warna air", "Warna Air", function() return workspace.Terrain.WaterColor end)
+
+mkHeader(cpage, "Lainnya")
+mkButton(cpage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Preset =====
+local ppage = pages["Preset"]
+mkHeader(ppage, "Preset")
+local pg = mkGrid(ppage, 2)
+for _, pr in ipairs(PRESETS) do
+    mkButton(pg, pr.name, function() applyPreset(pr) end)
+end
+mkButton(ppage, "Reset semua ke awal", resetAll, "danger")
+
+-- ===== Tab Skybox =====
+local spage = pages["Skybox"]
+mkHeader(spage, "Skybox tetap (pasti jalan)")
+local pgrid = mkGrid(spage, 2)
+for _, pk in ipairs(SKY_PACKS) do
+    mkButton(pgrid, pk.name, function() applySkyPack(pk) end)
+end
+mkHeader(spage, "Dari Creator Store (tergantung executor)")
+local sgrid = mkGrid(spage, 2)
+for _, sb in ipairs(SKYBOXES) do
+    mkButton(sgrid, sb[1], function() applySkyId(sb[2], sb[1]) end)
+end
+mkToggle(spage, "Ikut pasang efek bawaan skybox", skyFxOn, function(v) skyFxOn = v end)
+mkNote(spage, "Kalau aset skybox juga berisi pengaturan matahari, bulan, bintang, Bloom, ColorCorrection, SunRays, Atmosphere, awan, atau DOF, semuanya ikut dipasang otomatis dan slider ikut bergeser. Matikan sakelar ini kalau hanya mau langitnya.")
+local sgrid2 = mkGrid(spage, 2)
+mkButton(sgrid2, "Tes semua skybox", testAllSkies)
+mkButton(sgrid2, "Hapus skybox", function()
+    skyFacesCfg, skyExtra, skyStars = nil, nil, nil
+    refreshSky()
+    setStatus("Skybox dikembalikan")
+end)
+logLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
+    Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Visible = false,
+}, spage)
+corner(logLbl, 6)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, logLbl)
+
+mkHeader(spage, "Pengaturan langit")
+for _, entry in ipairs(SKY_SLIDERS) do mkSlider(spage, entry) end
+mkToggle(spage, "Tampilkan matahari dan bulan", skyGet("CelestialBodiesShown", true), function(v)
+    setSkyExtra("CelestialBodiesShown", v)
+end)
+
+mkHeader(spage, "Skybox kustom (6 sisi)")
+mkNote(spage, "Isi satu kotak untuk satu sisi. Urutannya sama seperti di Properties Studio: SkyboxBk, SkyboxDn, SkyboxFt, SkyboxLf, SkyboxRt, SkyboxUp. Kamu juga bisa menempel 6 ID sekaligus (dipisah spasi atau koma) di kotak mana saja, nanti terbagi ke 6 kotak sesuai urutan.")
+
+local FACE_UI = {
+    {"1. Belakang (Bk)", "Bk"},
+    {"2. Bawah (Dn)", "Dn"},
+    {"3. Depan (Ft)", "Ft"},
+    {"4. Kiri (Lf)", "Lf"},
+    {"5. Kanan (Rt)", "Rt"},
+    {"6. Atas (Up)", "Up"},
+}
+local faceBoxes = {}
+
+local function firstId(text)
+    return string.match(text or "", "%d+")
+end
+
+local function mkField(parent, labelText, placeholder)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1}, parent)
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(0.42, 0, 1, 0), BackgroundTransparency = 1, Text = labelText,
+        TextColor3 = C_MUTED, TextSize = 12, Font = FONT, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local box = new("TextBox", {
+        Size = UDim2.new(0.58, -6, 1, 0), Position = UDim2.new(0.42, 6, 0, 0), BackgroundColor3 = C_SURF2,
+        Text = "", PlaceholderText = placeholder, PlaceholderColor3 = C_MUTED, TextColor3 = C_TEXT,
+        TextSize = 12, Font = FONT, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    corner(box, 6)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}, box)
+    box:GetPropertyChangedSignal("Text"):Connect(function()
+        lbl.TextColor3 = firstId(box.Text) and C_ACCENT or C_MUTED
+    end)
+    return box
+end
+
+for i, f in ipairs(FACE_UI) do
+    local box = mkField(spage, f[1], "asset ID")
+    faceBoxes[i] = box
+    box.FocusLost:Connect(function()
+        local nums = {}
+        for n in string.gmatch(box.Text, "%d+") do table.insert(nums, n) end
+        if #nums == 6 then
+            for k = 1, 6 do faceBoxes[k].Text = nums[k] end
+        elseif #nums >= 1 then
+            box.Text = nums[1]
+        end
+    end)
+end
+
+mkHeader(spage, "Matahari dan bulan (opsional)")
+local sunBox = mkField(spage, "Matahari", "asset ID")
+local moonBox = mkField(spage, "Bulan", "asset ID")
+
+local cgrid = mkGrid(spage, 2)
+mkButton(cgrid, "Pasang kustom", function()
+    local ids, missing = {}, {}
+    for i, f in ipairs(FACE_UI) do
+        local id = firstId(faceBoxes[i].Text)
+        if id then ids[i] = "rbxassetid://" .. id else table.insert(missing, f[2]) end
+    end
+    local extra = {}
+    local sunId, moonId = firstId(sunBox.Text), firstId(moonBox.Text)
+    if sunId then extra.SunTextureId = "rbxassetid://" .. sunId end
+    if moonId then extra.MoonTextureId = "rbxassetid://" .. moonId end
+
+    if #missing > 0 and #missing < 6 then
+        setStatus("Sisi belum diisi: " .. table.concat(missing, ", "))
+        return
+    end
+    skyFacesCfg = (#missing == 0) and ids or nil
+    skyExtra = next(extra) and extra or nil
+    if skyFacesCfg == nil and skyExtra == nil then
+        setStatus("Semua kotak masih kosong")
+        return
+    end
+    refreshSky()
+    setStatus("Skybox kustom dipasang")
+end, "primary")
+mkButton(cgrid, "Kosongkan kotak", function()
+    for _, b in ipairs(faceBoxes) do b.Text = "" end
+    sunBox.Text, moonBox.Text = "", ""
+end)
+
+-- ===== Tab Kamera =====
+local kpage = pages["Kamera"]
+local fcSet
+mkHeader(kpage, "Freecam")
+fcSet = mkToggle(kpage, "Aktifkan freecam", false, function(v) setFreecam(v) end)
+mkHeader(kpage, "Kecepatan freecam")
+mkSlider(kpage, {"Kecepatan Kamera", 0.02, 3, function() return camSpeed end, function(v) camSpeed = v end})
+local spGrid = mkGrid(kpage, 5)
+for _, sp in ipairs({0.1, 0.25, 0.5, 1, 2}) do
+    mkButton(spGrid, sp .. "x", function()
+        camSpeed = sp
+        refreshAll()
+    end)
+end
+mkNote(kpage, "PC: WASD untuk gerak, E/Q naik-turun, Shift ngebut, klik kanan + geser mouse untuk menengok.\nHP: joystick untuk gerak, geser jari di sisi kanan layar untuk menengok, tombol bulat di kanan untuk naik-turun.")
+
+-- Kontrol layar untuk freecam
+local function mkFloat(text, y)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(46, 46), Position = UDim2.new(1, -62, 0.5, y), BackgroundColor3 = C_SURF,
+        Text = text, TextColor3 = C_TEXT, TextSize = 18, Font = FONT_B, AutoButtonColor = false, Visible = false,
+    }, sg)
+    corner(b, 23)
+    stroke(b)
+    return b
+end
+local upBtn, dnBtn = mkFloat("▲", -52), mkFloat("▼", 6)
+local function isPress(i)
+    return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
+end
+upBtn.InputBegan:Connect(function(i) if isPress(i) then up = true end end)
+upBtn.InputEnded:Connect(function() up = false end)
+dnBtn.InputBegan:Connect(function(i) if isPress(i) then down = true end end)
+dnBtn.InputEnded:Connect(function() down = false end)
+
+local pad = new("Frame", {
+    Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.new(0.5, 0, 0, 0), BackgroundTransparency = 1,
+    Active = true, ZIndex = 0, Visible = false,
+}, sg)
+pad.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch and not lookInput then lookInput = input end
+end)
+
+onFreecamUI = function(on)
+    upBtn.Visible, dnBtn.Visible, pad.Visible = on, on, on
+    if fcSet then fcSet(on) end
+end
+
+-- ===== Tab Avatar =====
+local apage = pages["Avatar"]
+local selectedTarget = plr
+local selectedSource = nil
+local srcMode = "user"
+
+local avatarLogLbl
+local function setAvatarLog(t)
+    if avatarLogLbl then
+        avatarLogLbl.Text = t
+        avatarLogLbl.Visible = (t ~= "")
+    end
+end
+
+local function mkPlayerList(parent, getSel, setSel)
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, parent)
+    new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, frame)
+    local function refresh()
+        if not alive then return end
+        pcall(function()
+            for _, c in ipairs(frame:GetChildren()) do
+                if c:IsA("TextButton") then c:Destroy() end
+            end
+            orders[frame] = 0
+            local sel = getSel()
+            if sel and not sel.Parent then
+                sel = nil
+                setSel(nil)
+            end
+            for _, p in ipairs(Players:GetPlayers()) do
+                local label = (p == plr) and (p.Name .. " (kamu)") or (p.DisplayName .. " (@" .. p.Name .. ")")
+                local b = new("TextButton", {
+                    Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = (p == sel) and C_ACCENT or C_SURF2,
+                    Text = label, TextColor3 = C_TEXT, TextSize = 12, Font = FONT,
+                    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                }, frame)
+                corner(b, 6)
+                new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
+                b.MouseButton1Click:Connect(function()
+                    setSel(p)
+                    refresh()
+                end)
+            end
+        end)
+    end
+    refresh()
+    table.insert(avatarConns, Players.PlayerAdded:Connect(function() task.defer(refresh) end))
+    table.insert(avatarConns, Players.PlayerRemoving:Connect(function() task.defer(refresh) end))
+    return frame
+end
+
+mkHeader(apage, "Sumber avatar")
+local modeGrid = mkGrid(apage, 2)
+local modeBtns = {}
+local userGroup, playerGroup
+local function renderMode()
+    for k, b in pairs(modeBtns) do
+        b.BackgroundColor3 = (k == srcMode) and C_ACCENT or C_SURF2
+    end
+    if userGroup then userGroup.Visible = (srcMode == "user") end
+    if playerGroup then playerGroup.Visible = (srcMode == "player") end
+end
+modeBtns.user = mkButton(modeGrid, "Username / ID", function() srcMode = "user"; renderMode() end)
+modeBtns.player = mkButton(modeGrid, "Pemain di server", function() srcMode = "player"; renderMode() end)
+
+-- Mode 1: akun mana pun di Roblox
+userGroup = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, apage)
+new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, userGroup)
+local srcBox = mkBox(userGroup, "Username, User ID, atau link profil")
+mkNote(userGroup, "Akun sumber tidak harus ada di server ini dan tidak perlu join dulu.")
+local checkSource
+mkButton(userGroup, "Cek akun", function() if checkSource then checkSource() end end)
+local previewRow = new("Frame", {Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C_SURF, Visible = false}, userGroup)
+corner(previewRow, 8)
+local previewImg = new("ImageLabel", {
+    Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 6, 0.5, -22),
+    BackgroundColor3 = C_SURF2, BorderSizePixel = 0, Image = "",
+}, previewRow)
+corner(previewImg, 8)
+local previewTxt = new("TextLabel", {
+    Size = UDim2.new(1, -62, 1, 0), Position = UDim2.new(0, 58, 0, 0), BackgroundTransparency = 1,
+    Text = "", TextColor3 = C_TEXT, TextSize = 12, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, previewRow)
+checkSource = function()
+    task.spawn(function()
+        local userId, err = resolveUserId(srcBox.Text)
+        if not userId then
+            previewRow.Visible = false
+            setStatus(err)
+            return
+        end
+        setStatus("Memeriksa akun...")
+        local okn, name = pcall(function() return Players:GetNameFromUserIdAsync(userId) end)
+        local okt, img = pcall(function()
+            return (Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size100x100))
+        end)
+        previewImg.Image = (okt and img) or ""
+        previewTxt.Text = (okn and ("@" .. name) or "Nama tidak diketahui") .. "\nUser ID " .. userId
+        previewRow.Visible = true
+        setStatus(okn and ("Akun ditemukan: " .. name) or "Akun belum bisa dipastikan")
+    end)
+end
+
+-- Mode 2: salin persis dari pemain yang ada di server
+playerGroup = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, apage)
+new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, playerGroup)
+mkNote(playerGroup, "Avatar disalin persis dari karakter pemain yang kamu pilih. Cara ini paling pasti berhasil.")
+mkPlayerList(playerGroup, function() return selectedSource end, function(p) selectedSource = p end)
+renderMode()
+
+mkHeader(apage, "Dipakai oleh (target di server ini)")
+mkPlayerList(apage, function() return selectedTarget end, function(p) selectedTarget = p end)
+
+mkHeader(apage, "Metode")
+local methodGrid = mkGrid(apage, 3)
+local methodBtns = {}
+local function renderMethod()
+    for k, b in pairs(methodBtns) do
+        b.BackgroundColor3 = (k == avatarMethod) and C_ACCENT or C_SURF2
+    end
+end
+methodBtns.auto = mkButton(methodGrid, "Otomatis", function() avatarMethod = "auto"; renderMethod() end)
+methodBtns.direct = mkButton(methodGrid, "Langsung", function() avatarMethod = "direct"; renderMethod() end)
+methodBtns.clone = mkButton(methodGrid, "Salinan", function() avatarMethod = "clone"; renderMethod() end)
+renderMethod()
+mkNote(apage, "Langsung: mengganti pakaian dan aksesori karakter, seperti script di video. Salinan: membuat model avatar yang mengikuti karakter. Otomatis: coba Langsung dulu, kalau gagal pakai Salinan.")
+
+mkHeader(apage, "Aksi")
+local ag = mkGrid(apage, 2)
+mkButton(ag, "Terapkan", function()
+    task.spawn(function()
+        local target = selectedTarget
+        if not (target and target.Parent) then
+            setStatus("Pilih target dulu")
+            return
+        end
+        local kind, value
+        if srcMode == "player" then
+            if not (selectedSource and selectedSource.Parent) then
+                setStatus("Pilih pemain sumber dulu")
+                return
+            end
+            if selectedSource == target then
+                setStatus("Sumber dan target adalah pemain yang sama")
+                return
+            end
+            kind, value = "player", selectedSource
+        else
+            local userId, err = resolveUserId(srcBox.Text)
+            if not userId then
+                setStatus(err)
+                return
+            end
+            if target.UserId == userId then
+                setStatus("Sumber dan target adalah akun yang sama")
+                setAvatarLog("Sumber avatar sama dengan akun target, jadi tidak ada yang berubah. Isi username lain.")
+                return
+            end
+            kind, value = "user", userId
+        end
+        setStatus("Membuat avatar...")
+        setAvatarLog("")
+        local okk, info = applyAvatar(target, kind, value)
+        if okk then
+            setStatus("Avatar " .. tostring(info) .. " dipasang ke " .. target.Name)
+        else
+            setStatus("Gagal membuat avatar, lihat detail di bawah")
+            setAvatarLog(tostring(info))
+        end
+    end)
+end, "primary")
+mkButton(ag, "Kembalikan", function()
+    local target = selectedTarget
+    if not target then return end
+    local had1 = stopSwap(target)
+    local had2 = restoreDirect(target)
+    if had1 or had2 then
+        setStatus("Tampilan " .. target.Name .. " dikembalikan")
+    else
+        setStatus("Belum ada avatar yang diterapkan ke " .. target.Name)
+    end
+end, "danger")
+mkToggle(apage, "Pasang ulang saat respawn", avatarAuto, function(v) avatarAuto = v end)
+mkNote(apage, "Hanya terlihat di layarmu. Pemain lain tetap melihat avatar aslinya. Avatar baru mengikuti posisi dan gerakan karakter target.")
+avatarLogLbl = new("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C_SURF,
+    Text = "", TextColor3 = C_MUTED, TextSize = 11, Font = FONT, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Visible = false,
+}, apage)
+corner(avatarLogLbl, 6)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, avatarLogLbl)
+
+showTab("Visual")
+
+-- Dipanggil otomatis kalau script ini dijalankan lagi (membersihkan instance lama)
+env.__VisualShaderCleanup = function()
+    alive = false
+    pcall(resetAll)
+    pcall(wetRestore)
+    pcall(function() RS:UnbindFromRenderStep("VS_AvatarClone") end)
+    pcall(function() for p in pairs(swaps) do stopSwap(p) end end)
+    pcall(function() for p in pairs(directState) do restoreDirect(p) end end)
+    for _, c in ipairs(avatarConns) do pcall(function() c:Disconnect() end) end
+    pcall(function() if fcOn then setFreecam(false) end end)
+    pcall(function() sg:Destroy() end)
+end
